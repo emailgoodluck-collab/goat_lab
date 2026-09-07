@@ -140,7 +140,8 @@ export function createFirestormCore() {
             state.activePlayerId = state.players[0].id;
         }
         state.loading = false;
-        appendSystem(`Loaded ${state.players.length} EPL player records from Firestore.`);
+        const user = await getFantasyUser();
+        appendSystem(`Loaded ${state.players.length} player records for the ${user ? 'authenticated' : 'local'} MVP board.`);
         emit();
     }
 
@@ -887,49 +888,49 @@ async function loadRosterFromServer() {
     } catch (_error) {
         return loadLocalRoster();
     }
+}
 
-    async function authenticatedRequest(path, options = {}) {
-        const token = await getFantasyIdToken();
-        if (!token) {
-            return new Response(JSON.stringify({ success: false, error: 'auth_required' }), {
-                status: 401,
-                headers: { 'Content-Type': 'application/json' },
-            });
-        }
-
-        return fetch(`${API_BASE}${path}`, {
-            ...options,
-            headers: {
-                ...(options.headers || {}),
-                Authorization: 'Bearer ' + token,
-                'Content-Type': 'application/json',
-            },
+async function authenticatedRequest(path, options = {}) {
+    const token = await getFantasyIdToken();
+    if (!token) {
+        return new Response(JSON.stringify({ success: false, error: 'auth_required' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
         });
     }
 
-    async function loadAuthenticatedSquad(state) {
-        const user = await getFantasyUser();
-        if (!user) return;
+    return fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: {
+            ...(options.headers || {}),
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json',
+        },
+    });
+}
 
-        const response = await authenticatedRequest('/fantasy/me/squad');
-        if (!response.ok) {
-            throw new Error(`squad ${response.status}`);
-        }
+async function loadAuthenticatedSquad(state) {
+    const user = await getFantasyUser();
+    if (!user) return;
 
-        const payload = await response.json();
-        const ids = Array.isArray(payload.squad)
-            ? payload.squad.map((player) => String(player.playerId || player.id)).filter(Boolean)
-            : [];
-        state.selectedIds = new Set(ids);
-        state.selectedIds.forEach((id) => {
-            const player = state.players.find((candidate) => candidate.id === id);
-            if (player) {
-                player.draftedBy = user.uid;
-                player.status = 'drafted';
-            }
-        });
-        saveSelection();
+    const response = await authenticatedRequest('/fantasy/me/squad');
+    if (!response.ok) {
+        throw new Error(`squad ${response.status}`);
     }
+
+    const payload = await response.json();
+    const ids = Array.isArray(payload.squad)
+        ? payload.squad.map((player) => String(player.playerId || player.id)).filter(Boolean)
+        : [];
+    state.selectedIds = new Set(ids);
+    state.selectedIds.forEach((id) => {
+        const player = state.players.find((candidate) => candidate.id === id);
+        if (player) {
+            player.draftedBy = user.uid;
+            player.status = 'drafted';
+        }
+    });
+    localStorage.setItem(LS_KEYS.selectedIds, JSON.stringify([...state.selectedIds]));
 }
 
 function normalizeBackendPlayer(player) {

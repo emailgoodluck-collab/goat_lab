@@ -1,5 +1,5 @@
-import { createFirestormCore } from './core.js?v=20260906-3';
-import { initializeFantasyAuth } from './auth.js?v=20260906-3';
+import { createFirestormCore } from './core.js?v=20260907-1';
+import { initializeFantasyAuth } from './auth.js?v=20260907-1';
 import { renderDraftRoute } from './views/draft.js?v=20260906-3';
 import { renderForumRoute } from './views/forum.js?v=20260906-3';
 import { renderProfileRoute } from './views/profile.js?v=20260906-3';

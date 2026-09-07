@@ -16,19 +16,21 @@ export async function initializeFantasyAuth() {
     if (initialized) return ready;
     initialized = true;
 
-    const response = await fetch(`${API_BASE}/runtime-config`);
-    if (!response.ok) {
+    let firebaseConfig = window.__FIREBASE_WEB_CONFIG__ || null;
+    if (!firebaseConfig && window.__FANTASY_API_BASE__) {
+        const response = await fetch(`${API_BASE}/runtime-config`);
+        if (response.ok) {
+            const payload = await response.json();
+            firebaseConfig = payload.firebaseConfig || null;
+        }
+    }
+
+    if (!firebaseConfig || !Object.values(firebaseConfig).every(Boolean)) {
         resolveReady(null);
         return ready;
     }
 
-    const payload = await response.json();
-    if (!payload.firebaseConfig) {
-        resolveReady(null);
-        return ready;
-    }
-
-    const app = getApps().length ? getApps()[0] : initializeApp(payload.firebaseConfig);
+    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
     auth = getAuth(app);
     onAuthStateChanged(auth, (user) => {
         currentUser = user;
