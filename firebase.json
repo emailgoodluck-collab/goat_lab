@@ -1,0 +1,72 @@
+{
+    "functions": [
+        {
+            "source": "functions",
+            "codebase": "default",
+            "runtime": "nodejs20"
+        }
+    ],
+    "firestore": {
+        "rules": "firestore.rules",
+        "indexes": "firestore.indexes.json"
+    },
+    "hosting": {
+        "public": "public",
+        "ignore": [
+            "firebase.json",
+            "**/.*",
+            "**/node_modules/**",
+            "functions/**"
+        ],
+        "redirects": [
+            {
+                "source": "/fantasy",
+                "destination": "/firestorm-odp.html#fantasy",
+                "type": 302
+            },
+            {
+                "source": "/draft",
+                "destination": "/firestorm-odp.html#draft",
+                "type": 302
+            },
+            {
+                "source": "/community",
+                "destination": "/firestorm-odp.html#community",
+                "type": 302
+            },
+            {
+                "source": "/forum",
+                "destination": "/firestorm-odp.html#community",
+                "type": 302
+            },
+            {
+                "source": "/draft.html",
+                "destination": "/firestorm-odp.html#fantasy",
+                "type": 302
+            },
+            {
+                "source": "/terms",
+                "destination": "/terms.html",
+                "type": 301
+            },
+            {
+                "source": "/privacy",
+                "destination": "/privacy.html",
+                "type": 301
+            }
+        ],
+        "rewrites": [
+            {
+                "source": "/api/**",
+                "run": {
+                    "serviceId": "fantasy-api",
+                    "region": "us-central1"
+                }
+            },
+            {
+                "source": "**",
+                "destination": "/index.html"
+            }
+        ]
+    }
+}

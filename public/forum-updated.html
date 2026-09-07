@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EPL Fantasy Forum | Goal Diggers Fantasy</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js"></script>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', system-ui, sans-serif;
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            color: #f1f5f9;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #1e293b;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #10b981;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #059669;
+        }
+
+        .transition-all {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .dashboard-card {
+            background: rgba(24, 24, 27, 0.78);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+        }
+
+        .player-card {
+            min-width: 210px;
+            background: linear-gradient(145deg, rgba(31, 41, 55, 0.96), rgba(9, 18, 26, 0.96));
+            border: 1px solid rgba(16, 185, 129, 0.24);
+            border-radius: 14px;
+            padding: 16px;
+        }
+
+        .player-card:hover { border-color: rgba(16, 185, 129, 0.78); transform: translateY(-2px); }
+
+        .player-avatar {
+            width: 48px;
+            height: 48px;
+            display: grid;
+            place-items: center;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #10b981, #164e63);
+            color: white;
+            font-weight: 800;
+        }
+
+        .stat-label { color: #94a3b8; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+        .stat-value { color: #f8fafc; font-weight: 700; }
+    </style>
+</head>
+
+<body>
+    <!-- Navbar -->
+    <nav class="border-b border-white/10 bg-zinc-950/90 backdrop-blur-lg sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between flex-wrap gap-4">
+            <div class="flex items-center gap-3 cursor-pointer" onclick="window.location.href='index.html'">
+                <div class="w-9 h-9 bg-emerald-600 rounded-xl flex items-center justify-center">
+                    <span class="font-bold text-xl tracking-tighter">P</span>
+                </div>
+                <span class="font-semibold text-lg tracking-tight">Goal Diggers Fantasy</span>
+            </div>
+
+            <div class="flex items-center gap-4 flex-wrap">
+                <!-- Club Selector -->
+                <div class="relative">
+                    <select id="clubSelector"
+                        aria-label="Select fantasy club room"
+                        class="px-4 py-2 bg-zinc-900 border border-emerald-600/30 rounded-lg text-sm font-medium hover:border-emerald-600 focus:outline-none focus:border-emerald-600 text-emerald-400 transition-all cursor-pointer">
+                        <option value="global">🌍 Global</option>
+                        <option value="arsenal">⚪ Arsenal</option>
+                        <option value="aston-villa">🔴 Aston Villa</option>
+                        <option value="bournemouth">🔴 Bournemouth</option>
+                        <option value="brentford">🔴 Brentford</option>
+                        <option value="brighton">🔵 Brighton</option>
+                        <option value="chelsea">🔵 Chelsea</option>
+                        <option value="crystal-palace">🔴 Crystal Palace</option>
+                        <option value="everton">🔵 Everton</option>
+                        <option value="fulham">⚫ Fulham</option>
+                        <option value="ipswich">🔵 Ipswich</option>
+                        <option value="leicester">🔵 Leicester</option>
+                        <option value="liverpool">🔴 Liverpool</option>
+                        <option value="man-city">🔵 Man City</option>
+                        <option value="man-united">🔴 Man United</option>
+                        <option value="newcastle">⚫ Newcastle</option>
+                        <option value="nottingham">🔴 Nottingham</option>
+                        <option value="southampton">⚪ Southampton</option>
+                        <option value="spurs">🤍 Tottenham</option>
+                        <option value="west-ham">⚫ West Ham</option>
+                    </select>
+                </div>
+
+                <!-- Navigation -->
+                <div class="flex gap-4">
+                    <a href="/fantasy"
+                        class="text-sm hover:text-emerald-400 transition-colors hidden sm:inline">Firestorm ODP</a>
+                    <a href="/draft"
+                        class="text-sm hover:text-emerald-400 transition-colors hidden sm:inline">Draft</a>
+                    <button id="authBtn" onclick="handleAuth()"
+                        class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 rounded-lg text-sm font-medium transition-all">
+                        Sign In
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <div class="max-w-6xl mx-auto px-4 py-6">
+        <section class="dashboard-card p-6 mb-6">
+            <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5">
+                <div>
+                    <div class="text-xs uppercase tracking-[0.2em] text-emerald-400">Goal Diggers / Matchday room</div>
+                    <h1 class="text-3xl md:text-4xl font-bold mt-2">Your fantasy edge, in public.</h1>
+                    <p class="text-sm text-zinc-400 mt-2 max-w-2xl">Track the live player pool, build a point of view, and turn every useful contribution into progression.</p>
+                </div>
+                <div class="grid grid-cols-3 gap-3 text-center min-w-[280px]">
+                    <div class="bg-zinc-950/70 rounded-xl p-3"><div class="stat-label">Players</div><div id="playerCount" class="stat-value text-xl">--</div></div>
+                    <div class="bg-zinc-950/70 rounded-xl p-3"><div class="stat-label">Posts</div><div id="postCount" class="stat-value text-xl">--</div></div>
+                    <div class="bg-zinc-950/70 rounded-xl p-3"><div class="stat-label">Room</div><div class="stat-value text-xl text-emerald-400">LIVE</div></div>
+                </div>
+            </div>
+        </section>
+
+        <section class="dashboard-card p-6 mb-6">
+            <div class="flex items-center justify-between gap-4 mb-4">
+                <div>
+                    <div class="text-xs uppercase tracking-[0.2em] text-emerald-400">Live squad sheet</div>
+                    <h2 class="text-xl font-semibold mt-1">Player watchlist</h2>
+                </div>
+                <a href="/draft" class="text-sm text-emerald-400 hover:text-emerald-300">Open draft room <i class="fas fa-arrow-right ml-1"></i></a>
+            </div>
+            <div id="playerCards" class="flex gap-3 overflow-x-auto pb-2">
+                <div class="text-sm text-zinc-500">Loading live player cards...</div>
+            </div>
+        </section>
+
+        <!-- Layout Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
+
+            <!-- Sidebar: Progression -->
+            <div class="lg:col-span-1 order-2 lg:order-1">
+                <div id="progressionContainer" class="sticky top-24 max-h-[calc(100vh-6rem)] overflow-y-auto">
+                    <!-- Progression Bar will be inserted here by React -->
+                    <div class="bg-zinc-900 border border-white/10 rounded-xl p-6 text-center">
+                        <div
+                            class="inline-flex items-center justify-center w-12 h-12 bg-emerald-600/20 rounded-lg mb-4">
+                            <i class="fas fa-spinner fa-spin text-emerald-400"></i>
+                        </div>
+                        <p class="text-sm text-zinc-400">Loading progression...</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Main Content: Forum -->
+            <div class="lg:col-span-3 order-1 lg:order-2">
+
+                <!-- New Post Form -->
+                <div id="postFormContainer" class="bg-zinc-900 border border-emerald-600/30 rounded-xl p-6 mb-6">
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium mb-2">Your Message</label>
+                            <textarea id="messageInput" placeholder="Share your thoughts about this week's lineup..."
+                                class="w-full px-4 py-3 bg-zinc-950 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600/50 text-sm text-white placeholder-zinc-500 resize-none"
+                                rows="4"></textarea>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <div id="charCount" class="text-xs text-zinc-500">0 / 500</div>
+                            <button id="postBtn" onclick="handlePost()"
+                                class="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 rounded-lg text-sm font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+                                <i class="fas fa-paper-plane mr-2"></i>Post
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Posts Feed -->
+                <div id="postsContainer" class="space-y-4">
+                    <!-- Posts will be rendered here -->
+                    <div class="bg-zinc-900 border border-white/10 rounded-xl p-8 text-center">
+                        <div
+                            class="inline-flex items-center justify-center w-12 h-12 bg-emerald-600/20 rounded-lg mb-4">
+                            <i class="fas fa-spinner fa-spin text-emerald-400"></i>
+                        </div>
+                        <p class="text-sm text-zinc-400">Loading forum...</p>
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+    </div>
+
+    <footer class="border-t border-white/10 bg-zinc-950/90">
+        <div class="max-w-7xl mx-auto px-6 py-6 text-sm text-white/60 flex flex-wrap items-center gap-3">
+            <span>Goal Diggers Fantasy LLC · Registered Principal Office: 512 Oak Street, Taylor, PA 18517. All rights reserved. For support, contact <a href="mailto:support@goaldiggersfantasy.com" class="text-emerald-400">support@goaldiggersfantasy.com</a>.</span>
+            <a href="/terms" class="text-emerald-400">Terms</a>
+            <a href="/privacy" class="text-emerald-400">Privacy</a>
+        </div>
+    </footer>
+
+    <!-- Auth Modal -->
+    <div id="authModal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm">
+        <div class="bg-zinc-900 border border-white/10 rounded-2xl p-8 w-full max-w-md">
+            <h2 class="text-2xl font-bold mb-6">Join the Community</h2>
+
+            <div id="loginForm" class="space-y-4">
+                <div>
+                    <label class="block text-sm font-medium mb-2">Email</label>
+                    <input id="emailInput" type="email" placeholder="your@email.com"
+                        class="w-full px-4 py-2 bg-zinc-950 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-600">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium mb-2">Password</label>
+                    <input id="passwordInput" type="password" placeholder="••••••••"
+                        class="w-full px-4 py-2 bg-zinc-950 border border-white/10 rounded-lg focus:outline-none focus:border-emerald-600">
+                </div>
+                <button onclick="handleSignUp()"
+                    class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 rounded-lg font-medium transition-all">
+                    Sign Up / Sign In
+                </button>
+                <p class="text-xs text-zinc-500 text-center">
+                    We'll create an account if you don't have one
+                </p>
+            </div>
+
+            <button onclick="closeAuthModal()" aria-label="Close sign in dialog" class="absolute top-4 right-4 text-zinc-400 hover:text-white">
+                <i class="fas fa-times text-xl"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toastContainer" class="fixed bottom-4 right-4 space-y-2 z-40"></div>
+
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js';
+        import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js';
+        import { getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp, updateDoc, doc, getDoc, setDoc } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js';
+
+        let app = null;
+        let auth = null;
+        let db = null;
+        let currentUser = null;
+        let selectedClub = 'global';
+
+        const runtimeConfigResponse = await fetch('/api/runtime-config');
+        const runtimeConfig = await runtimeConfigResponse.json();
+        if (runtimeConfig.firebaseConfig) {
+            app = initializeApp(runtimeConfig.firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        }
+
+        if (!db || !auth) {
+            document.getElementById('postFormContainer').innerHTML = `
+                <div class="text-sm text-zinc-400">
+                    Forum storage is waiting on the shared runtime matchday config.
+                </div>
+            `;
+            document.getElementById('postsContainer').innerHTML = `
+                <div class="bg-zinc-900 border border-white/10 rounded-xl p-8 text-center">
+                    <p class="text-sm text-zinc-400">Forum data is not wired until the shared matchday config is loaded.</p>
+                </div>
+            `;
+        }
+
+        async function loadOfficialPlayerCards() {
+            const container = document.getElementById('playerCards');
+            const count = document.getElementById('playerCount');
+            try {
+                const response = await fetch('/api/fantasy/players');
+                if (!response.ok) throw new Error('Player service unavailable');
+                const payload = await response.json();
+                const players = Array.isArray(payload.players) ? payload.players : [];
+                count.textContent = payload.count ?? players.length;
+
+                if (!players.length) {
+                    container.innerHTML = '<div class="text-sm text-zinc-500">No player cards yet. Run the squad sync to populate this room.</div>';
+                    return;
+                }
+
+                container.innerHTML = players.slice(0, 12).map((player) => {
+                    const initials = (player.name || 'Player').split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase();
+                    return `
+                        <article class="player-card transition-all">
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="player-avatar">${escapeHtml(initials)}</div>
+                                <span class="text-xs px-2 py-1 rounded bg-emerald-500/10 text-emerald-300">${escapeHtml(player.position || 'PLAYER')}</span>
+                            </div>
+                            <h3 class="font-semibold mt-4 truncate">${escapeHtml(player.name || 'Unknown player')}</h3>
+                            <div class="text-xs text-zinc-500 mt-1">${escapeHtml(player.team || 'EPL')} · Official FPL</div>
+                            <div class="grid grid-cols-2 gap-3 mt-4">
+                                <div><div class="stat-label">Points</div><div class="stat-value">${Number(player.totalPoints || 0)}</div></div>
+                                <div><div class="stat-label">Form</div><div class="stat-value">${Number(player.form || 0).toFixed(1)}</div></div>
+                                <div><div class="stat-label">Price</div><div class="stat-value">£${Number(player.price || 0).toFixed(1)}m</div></div>
+                                <div><div class="stat-label">Selected</div><div class="stat-value">${Number(player.selectedByPercent || 0).toFixed(1)}%</div></div>
+                            </div>
+                        </article>`;
+                }).join('');
+            } catch (error) {
+                console.error('Official player card load failed:', error);
+                count.textContent = '--';
+                container.innerHTML = '<div class="text-sm text-zinc-500">Player cards are waiting for the squad sync and server credentials.</div>';
+            }
+        }
+
+        loadOfficialPlayerCards();
+
+        // ============================================================
+        // Auth Management
+        // ============================================================
+
+        if (auth) {
+        onAuthStateChanged(auth, async (user) => {
+            currentUser = user;
+            const authBtn = document.getElementById('authBtn');
+            const postForm = document.getElementById('postFormContainer');
+
+            if (user) {
+                authBtn.textContent = `Sign Out (${user.email?.split('@')[0]})`;
+                authBtn.onclick = handleSignOut;
+                postForm.style.display = 'block';
+
+                // Initialize user if needed
+                const userRef = doc(db, 'users', user.uid);
+                const userDoc = await getDoc(userRef);
+                if (!userDoc.exists()) {
+                    await initializeUser(user);
+                }
+
+                // Load selected club from user preferences
+                const userData = userDoc.data();
+                if (userData?.selectedClub) {
+                    selectedClub = userData.selectedClub;
+                    document.getElementById('clubSelector').value = selectedClub;
+                }
+            } else {
+                authBtn.textContent = 'Sign In';
+                authBtn.onclick = () => document.getElementById('authModal').classList.remove('hidden');
+                postForm.style.display = 'none';
+            }
+
+            loadPosts();
+        });
+        }
+
+        async function initializeUser(user) {
+            try {
+                const userRef = doc(db, 'users', user.uid);
+                await setDoc(userRef, {
+                    email: user.email,
+                    starLevel: 1,
+                    currentXp: 0,
+                    xpToNextLevel: 100,
+                    growthSpeedMultiplier: 1.0,
+                    totalXpEarned: 0,
+                    totalPostsCount: 0,
+                    selectedClub: 'global',
+                    displayName: user.email?.split('@')[0] || 'Player',
+                    joinedAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                }, { merge: true });
+            } catch (error) {
+                console.error('Error initializing user:', error);
+            }
+        }
+
+        window.handleSignUp = async function () {
+            const email = document.getElementById('emailInput').value.trim();
+            const password = document.getElementById('passwordInput').value.trim();
+
+            if (!email || !password) {
+                showToast('Please enter email and password', 'error');
+                return;
+            }
+
+            try {
+                // Try sign in first
+                try {
+                    await signInWithEmailAndPassword(auth, email, password);
+                    closeAuthModal();
+                } catch (err) {
+                    // If sign in fails, try create account
+                    if (err.code === 'auth/user-not-found') {
+                        await createUserWithEmailAndPassword(auth, email, password);
+                        closeAuthModal();
+                    } else {
+                        throw err;
+                    }
+                }
+            } catch (error) {
+                console.error('Auth error:', error);
+                showToast(error.message, 'error');
+            }
+        };
+
+        window.handleSignOut = async function () {
+            try {
+                await signOut(auth);
+                currentUser = null;
+                showToast('Signed out successfully', 'success');
+            } catch (error) {
+                console.error('Sign out error:', error);
+                showToast('Error signing out', 'error');
+            }
+        };
+
+        window.handleAuth = function () {
+            if (currentUser) {
+                handleSignOut();
+            } else {
+                document.getElementById('authModal').classList.remove('hidden');
+            }
+        };
+
+        window.closeAuthModal = function () {
+            document.getElementById('authModal').classList.add('hidden');
+            document.getElementById('emailInput').value = '';
+            document.getElementById('passwordInput').value = '';
+        };
+
+        // ============================================================
+        // Post Management
+        // ============================================================
+
+        document.getElementById('messageInput')?.addEventListener('input', function () {
+            const count = this.value.length;
+            document.getElementById('charCount').textContent = `${count} / 500`;
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 200) + 'px';
+        });
+
+        window.handlePost = async function () {
+            if (!currentUser) {
+                showToast('Please sign in to post', 'error');
+                return;
+            }
+
+            const messageInput = document.getElementById('messageInput');
+            const content = messageInput.value.trim();
+
+            if (!content) {
+                showToast('Please enter a message', 'error');
+                return;
+            }
+
+            if (content.length > 500) {
+                showToast('Message is too long (max 500 characters)', 'error');
+                return;
+            }
+
+            const postBtn = document.getElementById('postBtn');
+            postBtn.disabled = true;
+
+            try {
+                await addDoc(collection(db, 'forum'), {
+                    uid: currentUser.uid,
+                    content,
+                    group: selectedClub,
+                    earnedXp: 0, // Will be set by Cloud Function
+                    likes: 0,
+                    replies: 0,
+                    images: [],
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                    deleted: false,
+                });
+
+                messageInput.value = '';
+                document.getElementById('charCount').textContent = '0 / 500';
+                showToast('✨ Post shared! XP incoming...', 'success');
+            } catch (error) {
+                console.error('Error posting:', error);
+                showToast('Error posting message', 'error');
+            } finally {
+                postBtn.disabled = false;
+            }
+        };
+
+        async function loadPosts() {
+            if (!currentUser) return;
+
+            const postsContainer = document.getElementById('postsContainer');
+            const postsQuery = query(
+                collection(db, 'forum'),
+                where('group', '==', selectedClub),
+                where('deleted', '==', false),
+                orderBy('createdAt', 'desc')
+            );
+
+            const unsubscribe = onSnapshot(postsQuery, async (snapshot) => {
+                document.getElementById('postCount').textContent = snapshot.size;
+                if (snapshot.empty) {
+                    postsContainer.innerHTML = `
+                        <div class="bg-zinc-900 border border-white/10 rounded-xl p-8 text-center">
+                            <p class="text-sm text-zinc-400">No messages yet. Be the first to post!</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                postsContainer.innerHTML = '';
+
+                for (const postDoc of snapshot.docs) {
+                    const post = postDoc.data();
+                    const userRef = doc(db, 'users', post.uid);
+                    const userDoc = await getDoc(userRef);
+                    const userData = userDoc.data();
+
+                    const postEl = document.createElement('div');
+                    postEl.className = 'bg-zinc-900 border border-white/10 rounded-xl p-6 hover:border-emerald-600/50 transition-all';
+                    postEl.innerHTML = `
+                        <div class="flex items-start gap-4 mb-4">
+                            <div class="w-10 h-10 bg-gradient-to-br from-emerald-600 to-emerald-900 rounded-full flex items-center justify-center flex-shrink-0 text-white font-bold text-sm">
+                                ${(userData?.displayName || 'U')[0]}
+                            </div>
+                            <div class="flex-1">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-semibold">${userData?.displayName || 'Anonymous'}</span>
+                                    <span class="text-xs px-2 py-1 bg-emerald-600/20 text-emerald-400 rounded">Level ${userData?.starLevel || 1}</span>
+                                    ${post.earnedXp ? `<span class="text-xs text-emerald-400">+${post.earnedXp} XP</span>` : ''}
+                                </div>
+                                <span class="text-xs text-zinc-500">${new Date(post.createdAt?.toDate?.()).toLocaleString()}</span>
+                            </div>
+                        </div>
+                        <p class="text-sm text-zinc-100 mb-4 leading-relaxed">${escapeHtml(post.content)}</p>
+                        <div class="flex items-center gap-4 text-xs text-zinc-500">
+                            <button class="hover:text-emerald-400 transition-colors">
+                                <i class="fas fa-heart mr-1"></i>${post.likes || 0}
+                            </button>
+                            <button class="hover:text-emerald-400 transition-colors">
+                                <i class="fas fa-comment mr-1"></i>${post.replies || 0}
+                            </button>
+                        </div>
+                    `;
+                    postsContainer.appendChild(postEl);
+                }
+            }, (error) => {
+                console.error('Error loading posts:', error);
+                if (error.code === 'permission-denied') {
+                    postsContainer.innerHTML = `
+                        <div class="bg-zinc-900 border border-white/10 rounded-xl p-8 text-center">
+                            <p class="text-sm text-zinc-400">Sign in to see messages</p>
+                        </div>
+                    `;
+                }
+            });
+
+            return unsubscribe;
+        }
+
+        // Club selector listener
+        document.getElementById('clubSelector').addEventListener('change', async function (e) {
+            selectedClub = e.target.value;
+
+            if (currentUser) {
+                const userRef = doc(db, 'users', currentUser.uid);
+                await updateDoc(userRef, {
+                    selectedClub,
+                    updatedAt: serverTimestamp(),
+                });
+                showToast(`Switched to ${selectedClub}`, 'info');
+            }
+
+            loadPosts();
+        });
+
+        // ============================================================
+        // Utilities
+        // ============================================================
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            const colors = {
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-red-600 text-white',
+                info: 'bg-blue-600 text-white',
+            };
+
+            toast.className = `${colors[type]} px-4 py-3 rounded-lg text-sm font-medium shadow-lg animate-slide-in`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.remove();
+            }, 3000);
+        }
+    </script>
+
+    <style>
+        @keyframes slide-in {
+            from {
+                transform: translateX(400px);
+                opacity: 0;
+            }
+
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+
+        .animate-slide-in {
+            animation: slide-in 0.3s ease-out;
+        }
+    </style>
+
+</body>
+
+</html>

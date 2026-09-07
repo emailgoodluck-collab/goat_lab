@@ -1,0 +1,38 @@
+{
+  "name": "production-service-app",
+  "version": "1.0.0",
+  "description": "Production application with live probes and instrumentation",
+  "main": "dist/server.js",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "dev": "node --loader ts-node/esm src/server.ts",
+    "dev:firestorm": "node scripts/start-firestorm-dev.mjs",
+    "browser:help": "node tools/browser_connector.mjs help",
+    "browser:namecheap": "node tools/namecheap_dns.mjs"
+  },
+  "dependencies": {
+    "express": "^4.22.2",
+    "firebase": "^12.18.0",
+    "firebase-admin": "^14.3.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.25",
+    "@types/node": "^20.19.43",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kCavema/goat_lab.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/kCavema/goat_lab/issues"
+  },
+  "homepage": "https://github.com/kCavema/goat_lab#readme"
+}

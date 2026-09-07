@@ -1,0 +1,123 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/roles/$(request.auth.uid)) && get(/databases/$(database)/documents/admins/roles/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    match /epl_players/{playerId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'profilePictureUrl',
+          'selectedClub',
+          'starLevel',
+          'currentXp',
+          'xpToNextLevel',
+          'growthSpeedMultiplier',
+          'totalXpEarned',
+          'totalPostsCount',
+          'levelUpHistory',
+          'joinedAt',
+          'lastPostAt',
+          'lastLevelUpAt',
+          'updatedAt'
+        ]);
+      allow update: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'profilePictureUrl',
+          'selectedClub',
+          'starLevel',
+          'currentXp',
+          'xpToNextLevel',
+          'growthSpeedMultiplier',
+          'totalXpEarned',
+          'totalPostsCount',
+          'levelUpHistory',
+          'joinedAt',
+          'lastPostAt',
+          'lastLevelUpAt',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == resource.data.uid;
+
+      match /notifications/{notificationId} {
+        allow read: if isOwner(uid);
+        allow create, update, delete: if isAdmin() || isOwner(uid);
+      }
+
+      match /drafted_players/{playerId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update, delete: if isAdmin();
+      }
+
+      match /wallets/{walletId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create, update, delete: if isAdmin();
+      }
+    }
+
+    match /forum/{threadId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'content',
+          'group',
+          'earnedXp',
+          'likes',
+          'replies',
+          'images',
+          'createdAt',
+          'updatedAt',
+          'deleted'
+        ])
+        && request.resource.data.uid == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'content',
+          'group',
+          'earnedXp',
+          'likes',
+          'replies',
+          'images',
+          'createdAt',
+          'updatedAt',
+          'deleted'
+        ])
+        && request.resource.data.uid == resource.data.uid;
+      allow delete: if signedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    match /leaderboard/{docId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /withdrawal_requests/{requestId} {
+      allow read: if isOwner(resource.data.uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+  }
+}
