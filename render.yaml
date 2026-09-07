@@ -2,6 +2,7 @@ services:
   - type: web
     name: fantasy-api
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile.express
     dockerContext: .
     healthCheckPath: /health/live
