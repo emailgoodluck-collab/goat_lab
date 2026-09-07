@@ -1,52 +1,37 @@
 # Fantasy production bridge
 
-Firebase Hosting serves the Firestorm SPA. The Express API runs separately on Cloud Run as `fantasy-api`.
+The currently deployed MVP is Firebase-only:
 
-## One-time Google Cloud setup
+- Firebase Hosting serves the Firestorm SPA.
+- Firebase Authentication and Firestore remain the intended identity/data layer.
+- With no external API origin configured, the browser uses the local MVP player board and local selection persistence.
+- The live app does not claim that local data is durable Firestore data.
 
-1. Install or update Google Cloud CLI.
-2. Authenticate the account that owns `fantasy-edge-2hlqj`:
+This mode intentionally avoids Google Cloud billing. It is suitable for validating the fantasy draft, community rooms, and navigation with a small group. It is not yet suitable for shared authenticated squads, real-money withdrawals, or authoritative competitive scoring.
 
-```powershell
-gcloud auth login
-gcloud config set project fantasy-edge-2hlqj
-```
+## Optional trusted API
 
-3. Ensure the Cloud Run runtime service account can access Firestore and Firebase Auth. Grant it a least-privilege role in Google Cloud IAM, such as `Cloud Datastore User`, and do not put a service-account JSON key in the container.
+`src/server.ts` and `Dockerfile.express` provide the trusted Firebase Admin API for a later external host. Render is currently blocked by that account's payment-verification requirement, so the API is not live.
 
-4. Set the Firebase web API key in the current PowerShell session:
+When a viable host is available:
 
-```powershell
-$env:FIREBASE_WEB_API_KEY = 'your-firebase-web-api-key'
-```
+1. Deploy the Docker service with Firebase Admin credentials supplied only as server environment variables.
+2. Set the public `window.__FANTASY_API_BASE__` value in `public/api-config.js`.
+3. Supply the public Firebase web configuration in the same file for browser sign-in.
+4. Deploy Hosting again.
+5. Verify ID-token authentication, server-side fantasy validation, and Firestore writes before enabling shared play.
 
-## Deploy the API
+The browser Firebase configuration is public client configuration. Never place Firebase Admin credentials, service-account JSON, payment secrets, or private keys in `public/`.
 
-Run from the repository root:
-
-```powershell
-.\deploy_fantasy_cloudrun.ps1
-```
-
-The script builds `Dockerfile.express`, deploys Cloud Run service `fantasy-api` in `us-central1`, and uses Application Default Credentials at runtime.
-
-## Attach Hosting to the API
-
-After the Cloud Run deploy succeeds, publish the Hosting rewrite:
+## Verify the current Firebase-only deployment
 
 ```powershell
-firebase deploy --only hosting
+curl.exe -I https://fantasy-edge-2hlqj.web.app/
+curl.exe -I https://fantasy-edge-2hlqj.web.app/fantasy
+curl.exe -I https://fantasy-edge-2hlqj.web.app/draft
+curl.exe -I https://fantasy-edge-2hlqj.web.app/community
 ```
 
-`firebase.json` routes `/api/**` to Cloud Run and all other paths to the SPA.
+These routes should resolve to the deployed SPA. The Draft Room should render a local MVP board rather than fail on an unavailable `/api/runtime-config` endpoint.
 
-## Verify
-
-```powershell
-curl.exe https://fantasy-edge-2hlqj.web.app/api/fantasy/players
-curl.exe -i -X POST https://fantasy-edge-2hlqj.web.app/api/fantasy/draft -H 'Content-Type: application/json' --data-raw '{}'
-```
-
-The player request should return the Firestore catalogue. The draft request should return `401 auth_required` because it has no Firebase bearer token.
-
-Never commit Firebase admin JSON keys, browser profiles, or runtime secrets.
+Withdrawals remain test-only until the trusted API has idempotency, approval workflow, audit logging, reconciliation, KYC/AML controls, and server-side authority.
