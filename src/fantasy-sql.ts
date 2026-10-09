@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { randomUUID } from "node:crypto";
 import {
     SQUAD_BUDGET,
     validateConfirmedSquad,
@@ -66,6 +67,106 @@ export interface ArchivedGameweek {
 export interface ArchivedPlayerScore {
     fplPlayerId: number;
     totalPoints: number;
+}
+
+export interface FantasyForumPost {
+    id: string;
+    authorId: string;
+    authorName: string;
+    managerRank: number | null;
+    weeklyPoints: number | null;
+    room: string;
+    text: string;
+    replyCount: number;
+    createdAt: string;
+    updatedAt?: string;
+}
+
+export interface FantasyForumReply {
+    id: string;
+    authorId: string;
+    authorName: string;
+    managerRank: number | null;
+    weeklyPoints: number | null;
+    text: string;
+    mentions: string[];
+    replyToId: string | null;
+    createdAt: string;
+}
+
+export interface FantasyChallenge {
+    id: string;
+    challengerUid: string;
+    challengerName: string;
+    targetUid: string;
+    targetName: string;
+    sourcePostId: string | null;
+    status: "pending" | "accepted" | "declined";
+    gameweek?: number;
+    gameweekName?: string;
+    challengerLineup?: ConfirmedChallengePick[];
+    targetLineup?: ConfirmedChallengePick[];
+    finalScore?: object;
+    createdAt: string;
+    updatedAt: string;
+    respondedAt?: string;
+    finalizedAt?: string;
+}
+
+export interface ConfirmedChallengePick {
+    fplPlayerId: number;
+    isCaptain: boolean;
+}
+
+export interface ChallengeAcceptance {
+    gameweek: number;
+    gameweekName: string;
+    challengerLineup: ConfirmedChallengePick[];
+    targetLineup: ConfirmedChallengePick[];
+}
+
+interface ForumPostRow extends QueryResultRow {
+    id: string;
+    author_id: string;
+    author_name: string;
+    manager_rank: number | null;
+    weekly_points: number | null;
+    room: string;
+    text: string;
+    reply_count: number;
+    created_at: Date | string;
+    updated_at: Date | string | null;
+}
+
+interface ForumReplyRow extends QueryResultRow {
+    id: string;
+    author_id: string;
+    author_name: string;
+    manager_rank: number | null;
+    weekly_points: number | null;
+    text: string;
+    mentions: string[];
+    reply_to_id: string | null;
+    created_at: Date | string;
+}
+
+interface ChallengeRow extends QueryResultRow {
+    id: string;
+    challenger_uid: string;
+    challenger_name: string;
+    target_uid: string;
+    target_name: string;
+    source_post_id: string | null;
+    status: "pending" | "accepted" | "declined";
+    gameweek: number | null;
+    gameweek_name: string | null;
+    challenger_lineup: ConfirmedChallengePick[] | null;
+    target_lineup: ConfirmedChallengePick[] | null;
+    final_score: object | null;
+    created_at: Date | string;
+    updated_at: Date | string;
+    responded_at: Date | string | null;
+    finalized_at: Date | string | null;
 }
 
 interface PlayerRow extends QueryResultRow {
@@ -159,6 +260,56 @@ function mapPlayer(row: PlayerRow): FantasyPlayerRecord {
         draftedAt: row.drafted_at ? new Date(row.drafted_at).toISOString() : null,
         status: row.drafted_by ? "DRAFTED" : "AVAILABLE",
         syncedAt: new Date(row.synced_at).toISOString(),
+    };
+}
+
+function mapForumPost(row: ForumPostRow): FantasyForumPost {
+    return {
+        id: row.id,
+        authorId: row.author_id,
+        authorName: row.author_name,
+        managerRank: row.manager_rank,
+        weeklyPoints: row.weekly_points,
+        room: row.room,
+        text: row.text,
+        replyCount: row.reply_count,
+        createdAt: new Date(row.created_at).toISOString(),
+        ...(row.updated_at ? { updatedAt: new Date(row.updated_at).toISOString() } : {}),
+    };
+}
+
+function mapForumReply(row: ForumReplyRow): FantasyForumReply {
+    return {
+        id: row.id,
+        authorId: row.author_id,
+        authorName: row.author_name,
+        managerRank: row.manager_rank,
+        weeklyPoints: row.weekly_points,
+        text: row.text,
+        mentions: row.mentions,
+        replyToId: row.reply_to_id,
+        createdAt: new Date(row.created_at).toISOString(),
+    };
+}
+
+function mapChallenge(row: ChallengeRow): FantasyChallenge {
+    return {
+        id: row.id,
+        challengerUid: row.challenger_uid,
+        challengerName: row.challenger_name,
+        targetUid: row.target_uid,
+        targetName: row.target_name,
+        sourcePostId: row.source_post_id,
+        status: row.status,
+        ...(row.gameweek !== null ? { gameweek: row.gameweek } : {}),
+        ...(row.gameweek_name ? { gameweekName: row.gameweek_name } : {}),
+        ...(row.challenger_lineup ? { challengerLineup: row.challenger_lineup } : {}),
+        ...(row.target_lineup ? { targetLineup: row.target_lineup } : {}),
+        ...(row.final_score ? { finalScore: row.final_score } : {}),
+        createdAt: new Date(row.created_at).toISOString(),
+        updatedAt: new Date(row.updated_at).toISOString(),
+        ...(row.responded_at ? { respondedAt: new Date(row.responded_at).toISOString() } : {}),
+        ...(row.finalized_at ? { finalizedAt: new Date(row.finalized_at).toISOString() } : {}),
     };
 }
 
@@ -491,6 +642,252 @@ export async function getArchivedGameweekScores(gameweek: number): Promise<Archi
         fplPlayerId: row.fpl_player_id,
         totalPoints: row.total_points,
     }));
+}
+
+export async function listFantasyForumPosts(limit: number): Promise<FantasyForumPost[]> {
+    const result = await getPool().query<ForumPostRow>(
+        `SELECT id, author_id, author_name, manager_rank, weekly_points, room, text,
+                reply_count, created_at, updated_at
+         FROM fantasy_forum_posts
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [limit],
+    );
+    return result.rows.reverse().map(mapForumPost);
+}
+
+export async function createFantasyForumPost(input: {
+    authorId: string;
+    authorName: string;
+    room: string;
+    text: string;
+}): Promise<FantasyForumPost> {
+    const result = await getPool().query<ForumPostRow>(
+        `INSERT INTO fantasy_forum_posts (id, author_id, author_name, room, text)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, author_id, author_name, manager_rank, weekly_points, room, text,
+                   reply_count, created_at, updated_at`,
+        [randomUUID(), input.authorId, input.authorName, input.room, input.text],
+    );
+    return mapForumPost(result.rows[0]);
+}
+
+export async function forumPostExists(postId: string): Promise<boolean> {
+    const result = await getPool().query<{ exists: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM fantasy_forum_posts WHERE id = $1) AS exists",
+        [postId],
+    );
+    return result.rows[0].exists;
+}
+
+export async function upsertFantasyUserProfile(userId: string, displayName: string): Promise<void> {
+    const normalizedName = displayName.trim().slice(0, 64);
+    if (!normalizedName) return;
+    await getPool().query(
+        `INSERT INTO fantasy_user_profiles (user_id, display_name)
+         VALUES ($1, $2)
+         ON CONFLICT (user_id) DO UPDATE
+         SET display_name = EXCLUDED.display_name, updated_at = now()`,
+        [userId, normalizedName],
+    );
+}
+
+export async function getFantasyUserDisplayNames(userIds: string[]): Promise<Map<string, string>> {
+    if (userIds.length === 0) return new Map();
+    const result = await getPool().query<{ user_id: string; display_name: string }>(
+        `SELECT user_id, display_name
+         FROM fantasy_user_profiles
+         WHERE user_id = ANY($1::text[])`,
+        [userIds],
+    );
+    return new Map(result.rows.map((row) => [row.user_id, row.display_name]));
+}
+
+export async function isFantasyManager(userId: string): Promise<boolean> {
+    const result = await getPool().query<{ exists: boolean }>(
+        `SELECT EXISTS (
+            SELECT 1 FROM fantasy_user_profiles WHERE user_id = $1
+            UNION ALL
+            SELECT 1 FROM fantasy_squad_players WHERE user_id = $1
+            UNION ALL
+            SELECT 1 FROM fantasy_gameweek_picks WHERE user_id = $1
+         ) AS exists`,
+        [userId],
+    );
+    return result.rows[0].exists;
+}
+
+export async function listFantasyForumReplies(postId: string): Promise<FantasyForumReply[] | null> {
+    const post = await getPool().query<{ exists: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM fantasy_forum_posts WHERE id = $1) AS exists",
+        [postId],
+    );
+    if (!post.rows[0].exists) return null;
+
+    const result = await getPool().query<ForumReplyRow>(
+        `SELECT id, author_id, author_name, manager_rank, weekly_points, text,
+                mentions, reply_to_id, created_at
+         FROM fantasy_forum_replies
+         WHERE post_id = $1
+         ORDER BY created_at ASC
+         LIMIT 100`,
+        [postId],
+    );
+    return result.rows.map(mapForumReply);
+}
+
+export async function createFantasyForumReply(input: {
+    postId: string;
+    authorId: string;
+    authorName: string;
+    text: string;
+    mentions: string[];
+    replyToId: string | null;
+}): Promise<FantasyForumReply> {
+    return inTransaction(async (client) => {
+        const post = await client.query(
+            "SELECT id FROM fantasy_forum_posts WHERE id = $1 FOR UPDATE",
+            [input.postId],
+        );
+        if (post.rowCount === 0) throw new Error("forum_post_not_found");
+
+        const result = await client.query<ForumReplyRow>(
+            `INSERT INTO fantasy_forum_replies (
+                id, post_id, author_id, author_name, text, mentions, reply_to_id
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+             RETURNING id, author_id, author_name, manager_rank, weekly_points, text,
+                       mentions, reply_to_id, created_at`,
+            [
+                randomUUID(),
+                input.postId,
+                input.authorId,
+                input.authorName,
+                input.text,
+                input.mentions,
+                input.replyToId,
+            ],
+        );
+        await client.query(
+            `UPDATE fantasy_forum_posts
+             SET reply_count = reply_count + 1, updated_at = now()
+             WHERE id = $1`,
+            [input.postId],
+        );
+        return mapForumReply(result.rows[0]);
+    });
+}
+
+export async function createFantasyChallenge(input: {
+    challengerUid: string;
+    challengerName: string;
+    targetUid: string;
+    targetName: string;
+    sourcePostId: string | null;
+}): Promise<FantasyChallenge> {
+    const result = await getPool().query<ChallengeRow>(
+        `INSERT INTO fantasy_challenges (
+            id, challenger_uid, challenger_name, target_uid, target_name, source_post_id, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+         RETURNING *`,
+        [
+            randomUUID(),
+            input.challengerUid,
+            input.challengerName,
+            input.targetUid,
+            input.targetName,
+            input.sourcePostId,
+        ],
+    );
+    return mapChallenge(result.rows[0]);
+}
+
+export async function listFantasyChallenges(userId: string): Promise<{
+    incoming: FantasyChallenge[];
+    outgoing: FantasyChallenge[];
+}> {
+    const [incoming, outgoing] = await Promise.all([
+        getPool().query<ChallengeRow>(
+            `SELECT * FROM fantasy_challenges
+             WHERE target_uid = $1
+             ORDER BY created_at DESC
+             LIMIT 50`,
+            [userId],
+        ),
+        getPool().query<ChallengeRow>(
+            `SELECT * FROM fantasy_challenges
+             WHERE challenger_uid = $1
+             ORDER BY created_at DESC
+             LIMIT 50`,
+            [userId],
+        ),
+    ]);
+    return {
+        incoming: incoming.rows.map(mapChallenge),
+        outgoing: outgoing.rows.map(mapChallenge),
+    };
+}
+
+export async function getFantasyChallenge(challengeId: string): Promise<FantasyChallenge | null> {
+    const result = await getPool().query<ChallengeRow>(
+        "SELECT * FROM fantasy_challenges WHERE id = $1",
+        [challengeId],
+    );
+    return result.rows[0] ? mapChallenge(result.rows[0]) : null;
+}
+
+export async function respondToFantasyChallenge(
+    challengeId: string,
+    targetUid: string,
+    decision: "accepted" | "declined",
+    acceptance?: ChallengeAcceptance,
+): Promise<"updated" | "not_found" | "not_allowed" | "already_resolved"> {
+    return inTransaction(async (client) => {
+        const result = await client.query<ChallengeRow>(
+            "SELECT * FROM fantasy_challenges WHERE id = $1 FOR UPDATE",
+            [challengeId],
+        );
+        const row = result.rows[0];
+        if (!row) return "not_found";
+        if (row.target_uid !== targetUid) return "not_allowed";
+        if (row.status !== "pending") return "already_resolved";
+
+        await client.query(
+            `UPDATE fantasy_challenges
+             SET status = $2,
+                 gameweek = $3,
+                 gameweek_name = $4,
+                 challenger_lineup = $5::jsonb,
+                 target_lineup = $6::jsonb,
+                 responded_at = now(),
+                 updated_at = now()
+             WHERE id = $1`,
+            [
+                challengeId,
+                decision,
+                acceptance?.gameweek ?? null,
+                acceptance?.gameweekName ?? null,
+                acceptance ? JSON.stringify(acceptance.challengerLineup) : null,
+                acceptance ? JSON.stringify(acceptance.targetLineup) : null,
+            ],
+        );
+        return "updated";
+    });
+}
+
+export async function saveFantasyChallengeScore(
+    challengeId: string,
+    score: object,
+): Promise<object | null> {
+    const result = await getPool().query<{ final_score: object | null }>(
+        `UPDATE fantasy_challenges
+         SET final_score = COALESCE(final_score, $2::jsonb),
+             finalized_at = COALESCE(finalized_at, now()),
+             updated_at = now()
+         WHERE id = $1 AND status = 'accepted'
+         RETURNING final_score`,
+        [challengeId, JSON.stringify(score)],
+    );
+    return result.rows[0]?.final_score ?? null;
 }
 
 export async function confirmFantasySquad(

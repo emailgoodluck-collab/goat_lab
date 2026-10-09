@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "start": "node dist/server.js",
+    "db:migrate:fantasy": "node scripts/migrate-fantasy-db.mjs",
+    "start": "npm run db:migrate:fantasy && node dist/server.js",
     "dev": "node --loader ts-node/esm src/server.ts",
     "dev:firestorm": "node scripts/start-firestorm-dev.mjs",
     "browser:help": "node tools/browser_connector.mjs help",

@@ -54,3 +54,66 @@ CREATE TABLE IF NOT EXISTS fpl_gameweek_player_scores (
 
 CREATE INDEX IF NOT EXISTS fpl_gameweek_player_scores_player_idx
     ON fpl_gameweek_player_scores (fpl_player_id, gameweek);
+
+CREATE TABLE IF NOT EXISTS fantasy_forum_posts (
+    id text PRIMARY KEY,
+    author_id text NOT NULL,
+    author_name text NOT NULL,
+    manager_rank integer,
+    weekly_points integer,
+    room text NOT NULL,
+    text text NOT NULL,
+    reply_count integer NOT NULL DEFAULT 0 CHECK (reply_count >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS fantasy_forum_posts_created_idx
+    ON fantasy_forum_posts (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS fantasy_forum_replies (
+    id text PRIMARY KEY,
+    post_id text NOT NULL REFERENCES fantasy_forum_posts(id) ON DELETE CASCADE,
+    author_id text NOT NULL,
+    author_name text NOT NULL,
+    manager_rank integer,
+    weekly_points integer,
+    text text NOT NULL,
+    mentions text[] NOT NULL DEFAULT '{}',
+    reply_to_id text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS fantasy_forum_replies_post_created_idx
+    ON fantasy_forum_replies (post_id, created_at);
+
+CREATE TABLE IF NOT EXISTS fantasy_user_profiles (
+    user_id text PRIMARY KEY,
+    display_name text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fantasy_challenges (
+    id text PRIMARY KEY,
+    challenger_uid text NOT NULL,
+    challenger_name text NOT NULL,
+    target_uid text NOT NULL,
+    target_name text NOT NULL,
+    source_post_id text REFERENCES fantasy_forum_posts(id) ON DELETE SET NULL,
+    status text NOT NULL CHECK (status IN ('pending', 'accepted', 'declined')),
+    gameweek integer,
+    gameweek_name text,
+    challenger_lineup jsonb,
+    target_lineup jsonb,
+    final_score jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    responded_at timestamptz,
+    finalized_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS fantasy_challenges_challenger_created_idx
+    ON fantasy_challenges (challenger_uid, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS fantasy_challenges_target_created_idx
+    ON fantasy_challenges (target_uid, created_at DESC);

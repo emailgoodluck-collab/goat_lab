@@ -23,6 +23,8 @@ COPY --from=builder /app/forum.html ./forum.html
 COPY --from=builder /app/predictions.html ./predictions.html
 COPY --from=builder /app/favicon.svg ./favicon.svg
 COPY --from=builder /app/public ./public
+COPY database/ ./database/
+COPY scripts/migrate-fantasy-db.mjs ./scripts/migrate-fantasy-db.mjs
 EXPOSE 8080
 USER node
-CMD ["node", "dist/server.js"]
+CMD ["npm", "start"]
