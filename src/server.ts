@@ -2,18 +2,43 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { getFirestoreDb, getFirebaseAdminAuth, initializeFirebase } from "./firebase-admin.js";
-import { syncPlayersToFirestore, getAvailablePlayersFromFirestore, draftPlayer, undraftPlayer } from "./fpl-sync.js";
+import { FieldValue } from "firebase-admin/firestore";
+import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import { createWithdrawalRouter } from "./withdrawal-service.js";
+import {
+    calculateChallengeLineupPoints,
+    getChallengeGameweek,
+    getFantasyLeaderboard,
+    getOfficialGameweekScores,
+    resolveChallengeScore,
+    type ChallengeLineupPick,
+} from "./fantasy-scoring.js";
+import { syncPlayersToSql } from "./fpl-sync.js";
+import {
+    clearFantasySquad,
+    confirmFantasySquad,
+    draftFantasyPlayer,
+    getArchivedGameweekScores,
+    getFantasySquad,
+    listConfirmedStartingPlayers,
+    listArchivedGameweeks,
+    listFantasyPlayers,
+    transferFantasyPlayer,
+    undraftFantasyPlayer,
+} from "./fantasy-sql.js";
 
 const app = express();
 const port = process.env.PORT ? Number(process.env.PORT) : 8080;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
+const runningInCloudFunction = Boolean(process.env.K_SERVICE || process.env.FUNCTIONS_EMULATOR);
 
 app.use(express.json());
-app.use(express.static(rootDir));
+if (!runningInCloudFunction) {
+    app.use(express.static(path.join(rootDir, "public")));
+}
+app.use("/api/withdrawals", createWithdrawalRouter());
 
 const allowedOrigins = new Set(
     (process.env.ALLOWED_ORIGINS || "https://fantasy-edge-2hlqj.web.app")
@@ -51,14 +76,83 @@ async function requireFirebaseUser(req: Request, res: Response): Promise<string 
         return null;
     }
 
+    let auth: ReturnType<typeof getFirebaseAdminAuth>;
     try {
-        const decoded = await getFirebaseAdminAuth().verifyIdToken(match[1]);
+        auth = getFirebaseAdminAuth();
+    } catch (err) {
+        console.error("Firebase auth initialization failed:", err);
+        res.status(503).json({ success: false, error: "auth_service_unavailable" });
+        return null;
+    }
+
+    try {
+        const decoded = await auth.verifyIdToken(match[1]);
+        res.locals.firebaseUser = decoded;
         return decoded.uid;
     } catch (err) {
         console.error("Firebase auth verification failed:", err);
         res.status(401).json({ success: false, error: "invalid_auth_token" });
         return null;
     }
+}
+
+const fantasyPlayerIdSchema = z.string().regex(/^player_\d+$/);
+const draftRequestSchema = z.object({ playerId: fantasyPlayerIdSchema });
+const transferRequestSchema = z.object({
+    outgoingPlayerId: fantasyPlayerIdSchema,
+    incomingPlayerId: fantasyPlayerIdSchema,
+});
+const confirmSquadSchema = z.object({
+    playerIds: z.array(fantasyPlayerIdSchema).length(15).refine((ids) => new Set(ids).size === ids.length),
+    formation: z.string().min(1).max(16),
+    captainId: fantasyPlayerIdSchema,
+    startingPlayerIds: z.array(fantasyPlayerIdSchema).length(11).refine((ids) => new Set(ids).size === ids.length),
+});
+const forumPostSchema = z.object({
+    room: z.string().trim().min(1).max(64).regex(/^[a-z0-9-]+$/i),
+    text: z.string().trim().min(1).max(500),
+});
+const forumReplySchema = z.object({
+    text: z.string().trim().min(1).max(500),
+    replyToId: z.string().trim().min(1).max(128).optional(),
+});
+const createChallengeSchema = z.object({
+    opponentId: z.string().trim().min(1).max(128),
+    sourcePostId: z.string().trim().min(1).max(128).optional(),
+});
+const respondToChallengeSchema = z.object({
+    decision: z.enum(['accepted', 'declined']),
+});
+
+function getSquadPlayerError(error: unknown): string {
+    return error instanceof Error ? error.message : "";
+}
+
+let playerSyncPromise: Promise<void> | null = null;
+
+async function getPlayerRegistry() {
+    let players = await listFantasyPlayers();
+    if (players.length > 0) return players;
+
+    if (!playerSyncPromise) {
+        playerSyncPromise = syncPlayersToSql()
+            .then((result) => {
+                if (result.errors.length > 0) {
+                    console.error(`Player registry sync had ${result.errors.length} per-player errors.`);
+                }
+                if (result.synced + result.updated === 0) {
+                    throw new Error("player_registry_empty");
+                }
+            })
+            .finally(() => {
+                playerSyncPromise = null;
+            });
+    }
+
+    await playerSyncPromise;
+    players = await listFantasyPlayers();
+    if (players.length === 0) throw new Error("player_registry_empty");
+    return players;
 }
 
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -294,7 +388,7 @@ app.post("/api/arena/engagement", async (req: Request, res: Response) => {
     try {
         await getFirestoreDb().collection("engagement_rewards").add(reward);
         return res.status(201).json(reward);
-    } catch (err: any) {
+    } catch (err) {
         console.error("/api/arena/engagement error:", err);
         return respondWithFirestoreError(res, err, "Engagement could not be persisted.");
     }
@@ -386,43 +480,11 @@ app.get('/constructor/api/session/:id', async (req: Request, res: Response) => {
 
 /**
  * GET /api/fantasy/players
- * Returns all EPL players from Firestore
+ * Returns the SQL-backed EPL player registry
  */
 app.get('/api/fantasy/players', async (req: Request, res: Response) => {
     try {
-        let players = await getAvailablePlayersFromFirestore();
-        if (players.length === 0) {
-            const upstream = await fetch('https://fantasy.premierleague.com/api/bootstrap-static/', {
-                headers: { Accept: 'application/json' },
-                signal: AbortSignal.timeout(7_000),
-            });
-            if (upstream.ok) {
-                const payload = await upstream.json() as {
-                    elements?: Array<Record<string, unknown>>;
-                    teams?: Array<{ id: number; name: string; short_name: string }>;
-                };
-                const teams = new Map((payload.teams || []).map((team) => [team.id, team.short_name || team.name]));
-                players = (payload.elements || []).map((player) => ({
-                    id: `player_${player.id}`,
-                    name: `${String(player.first_name || '')} ${String(player.second_name || '')}`.trim(),
-                    firstName: String(player.first_name || ''),
-                    lastName: String(player.second_name || ''),
-                    position: Number(player.element_type) === 1 ? 'GK' : Number(player.element_type) === 2 ? 'DEF' : Number(player.element_type) === 3 ? 'MID' : 'FW',
-                    team: teams.get(Number(player.team)) || 'UNK',
-                    teamId: Number(player.team),
-                    price: Number(player.now_cost || 0) / 10,
-                    selectedByPercent: Number(player.selected_by_percent || 0),
-                    chanceOfPlayingNext: player.chance_of_playing_next_round == null ? null : Number(player.chance_of_playing_next_round),
-                    form: Number(player.form || 0),
-                    pointsPerGame: Number(player.points_per_game || 0),
-                    totalPoints: Number(player.total_points || 0),
-                    draftedBy: null,
-                    draftedAt: null,
-                    status: 'AVAILABLE',
-                    syncedAt: new Date().toISOString(),
-                }));
-            }
-        }
+        const players = await getPlayerRegistry();
         return res.status(200).json({
             success: true,
             count: players.length,
@@ -431,19 +493,28 @@ app.get('/api/fantasy/players', async (req: Request, res: Response) => {
         });
     } catch (err: any) {
         console.error('/api/fantasy/players error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to fetch players');
+        if (getSquadPlayerError(err) === "player_registry_empty") {
+            return res.status(503).json({ success: false, error: "player_registry_unavailable" });
+        }
+        if (/FPL API/.test(getSquadPlayerError(err))) {
+            return res.status(502).json({ success: false, error: "fpl_feed_unavailable" });
+        }
+        if (/DATABASE_URL/.test(getSquadPlayerError(err))) {
+            return res.status(503).json({ success: false, error: "fantasy_database_not_configured" });
+        }
+        return respondWithFantasySqlError(res, err, 'Failed to fetch players');
     }
 });
 
 /**
  * POST /constructor/api/fantasy/sync
- * Syncs FPL players from official API to Firestore
+ * Syncs FPL players from official API to the local SQL registry
  * Constructor-only operation. This path is intentionally absent from public navigation.
  */
 app.post('/constructor/api/fantasy/sync', async (req: Request, res: Response) => {
     if (!hasConstructorAccess(req)) return res.status(404).end();
     try {
-        const result = await syncPlayersToFirestore();
+        const result = await syncPlayersToSql();
         return res.status(200).json({
             success: true,
             message: 'Players synced successfully',
@@ -451,12 +522,10 @@ app.post('/constructor/api/fantasy/sync', async (req: Request, res: Response) =>
             timestamp: new Date().toISOString()
         });
     } catch (err: any) {
-        console.error('/api/fantasy/sync error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to sync players');
+        console.error('/api/fantasy/sync SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to sync players');
     }
 });
-
-app.use("/api/withdrawals", createWithdrawalRouter());
 
 /**
  * POST /api/fantasy/draft
@@ -464,73 +533,36 @@ app.use("/api/withdrawals", createWithdrawalRouter());
  * Body: { playerId: string, userId: string }
  */
 app.post('/api/fantasy/draft', async (req: Request, res: Response) => {
-    const { playerId } = req.body || {};
     const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
 
-    if (!playerId || !userId) {
-        return res.status(400).json({
-            success: false,
-            error: 'Missing playerId or authenticated user'
-        });
+    const parsed = draftRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'valid_player_id_required' });
     }
 
     try {
-        const firestore = getFirestoreDb();
+        const playerId = parsed.data.playerId;
+        const player = await draftFantasyPlayer(userId, playerId);
 
-        // Check if player exists and is available
-        const playerDoc = await firestore.collection('epl_players').doc(playerId).get();
-        if (!playerDoc.exists) {
-            return res.status(404).json({
-                success: false,
-                error: 'Player not found'
-            });
-        }
-
-        const player = playerDoc.data();
-        if (player?.draftedBy) {
-            return res.status(409).json({
-                success: false,
-                error: 'Player already drafted',
-                draftedBy: player.draftedBy
-            });
-        }
-
-        const existingSquad = await firestore.collection('users').doc(userId).collection('drafted_players').get();
-        if (existingSquad.size >= 15) {
-            return res.status(409).json({ success: false, error: 'squad_limit_reached' });
-        }
-
-        const squadValue = existingSquad.docs.reduce((sum, doc) => sum + Number(doc.data().price || 0), 0);
-        if (squadValue + Number(player?.price || 0) > 200) {
-            return res.status(409).json({ success: false, error: 'budget_exceeded' });
-        }
-
-        // Draft the player
-        await draftPlayer(playerId, userId);
-
-        // Save user's draft selection
-        const userDraftsRef = firestore.collection('users').doc(userId).collection('drafted_players').doc(playerId);
-        await userDraftsRef.set({
-            playerId,
-            playerName: player?.name,
-            position: player?.position,
-            team: player?.team,
-            price: player?.price,
-            draftedAt: new Date().toISOString()
-        });
-
-        return res.status(200).json({
-            success: true,
-            message: 'Player drafted successfully',
-            player: {
-                id: playerId,
-                name: player?.name,
-                price: player?.price
-            }
-        });
+        return res.status(200).json({ success: true, message: 'Player drafted successfully', player });
     } catch (err: any) {
-        console.error('/api/fantasy/draft error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to draft player');
+        const errorCode = getSquadPlayerError(err);
+        if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
+        if ([
+            'player_unavailable',
+            'player_already_in_squad',
+            'squad_limit_reached',
+            'position_limit_reached',
+            'team_limit_reached',
+            'budget_exceeded',
+            'invalid_player',
+            'invalid_player_position',
+        ].includes(errorCode)) {
+            return res.status(409).json({ success: false, error: errorCode });
+        }
+        console.error('/api/fantasy/draft SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to draft player');
     }
 });
 
@@ -540,38 +572,41 @@ app.post('/api/fantasy/draft', async (req: Request, res: Response) => {
  * Body: { playerId: string, userId: string }
  */
 app.post('/api/fantasy/undraft', async (req: Request, res: Response) => {
-    const { playerId } = req.body || {};
     const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
 
-    if (!playerId || !userId) {
-        return res.status(400).json({
-            success: false,
-            error: 'Missing playerId or authenticated user'
-        });
+    const parsed = draftRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'valid_player_id_required' });
     }
 
     try {
-        const firestore = getFirestoreDb();
-        const playerRef = firestore.collection('epl_players').doc(playerId);
-        const playerDoc = await playerRef.get();
-        if (!playerDoc.exists || playerDoc.data()?.draftedBy !== userId) {
-            return res.status(409).json({ success: false, error: 'player_not_drafted_by_user' });
-        }
-
-        // Undraft the player
-        await undraftPlayer(playerId);
-
-        // Remove from user's draft selection
-        const userDraftsRef = firestore.collection('users').doc(userId).collection('drafted_players').doc(playerId);
-        await userDraftsRef.delete();
+        const playerId = parsed.data.playerId;
+        await undraftFantasyPlayer(userId, playerId);
 
         return res.status(200).json({
             success: true,
             message: 'Player undrafted successfully'
         });
     } catch (err: any) {
-        console.error('/api/fantasy/undraft error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to undraft player');
+        if (getSquadPlayerError(err) === 'player_not_drafted_by_user') {
+            return res.status(409).json({ success: false, error: 'player_not_drafted_by_user' });
+        }
+        console.error('/api/fantasy/undraft SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to undraft player');
+    }
+});
+
+app.post('/api/fantasy/squad/clear', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const clearedCount = await clearFantasySquad(userId);
+        return res.status(200).json({ success: true, clearedCount });
+    } catch (err: any) {
+        console.error('/api/fantasy/squad/clear SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to clear squad');
     }
 });
 
@@ -580,88 +615,51 @@ app.post('/api/fantasy/undraft', async (req: Request, res: Response) => {
  * Atomically replace one authenticated user's drafted player.
  */
 app.post('/api/fantasy/transfer', async (req: Request, res: Response) => {
-    const { outgoingPlayerId, incomingPlayerId } = req.body || {};
     const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
 
-    if (!outgoingPlayerId || !incomingPlayerId || !userId || outgoingPlayerId === incomingPlayerId) {
+    const parsed = transferRequestSchema.safeParse(req.body);
+    if (!parsed.success || parsed.data.outgoingPlayerId === parsed.data.incomingPlayerId) {
         return res.status(400).json({ success: false, error: 'valid_transfer_required' });
     }
 
     try {
-        const firestore = getFirestoreDb();
-        const outgoingRef = firestore.collection('epl_players').doc(String(outgoingPlayerId));
-        const incomingRef = firestore.collection('epl_players').doc(String(incomingPlayerId));
-        const outgoingDraftRef = firestore.collection('users').doc(userId).collection('drafted_players').doc(String(outgoingPlayerId));
-        const incomingDraftRef = firestore.collection('users').doc(userId).collection('drafted_players').doc(String(incomingPlayerId));
-
-        await firestore.runTransaction(async (transaction) => {
-            const [outgoingDoc, incomingDoc, outgoingDraftDoc, incomingDraftDoc] = await Promise.all([
-                transaction.get(outgoingRef),
-                transaction.get(incomingRef),
-                transaction.get(outgoingDraftRef),
-                transaction.get(incomingDraftRef),
-            ]);
-            const outgoing = outgoingDoc.data();
-            const incoming = incomingDoc.data();
-            if (!outgoingDoc.exists || !incomingDoc.exists || !outgoing || !incoming) throw new Error('player_not_found');
-            if (!outgoingDraftDoc.exists || outgoing?.draftedBy !== userId) throw new Error('outgoing_not_owned');
-            if (incoming?.draftedBy) throw new Error('incoming_unavailable');
-
-            const squadSnapshot = await transaction.get(firestore.collection('users').doc(userId).collection('drafted_players'));
-            const squadValue = squadSnapshot.docs.reduce((sum, doc) => sum + Number(doc.data().price || 0), 0);
-            const replacementBudget = squadValue - Number(outgoing.price || 0) + Number(incoming.price || 0);
-            if (replacementBudget > 200) throw new Error('budget_exceeded');
-
-            transaction.update(outgoingRef, { draftedBy: null, draftedAt: null, status: 'AVAILABLE' });
-            transaction.update(incomingRef, { draftedBy: userId, draftedAt: new Date().toISOString(), status: 'DRAFTED' });
-            transaction.delete(outgoingDraftRef);
-            transaction.set(incomingDraftRef, {
-                playerId: String(incomingPlayerId),
-                playerName: incoming.name,
-                position: incoming.position,
-                team: incoming.team,
-                price: incoming.price,
-                draftedAt: new Date().toISOString(),
-            });
-        });
+        const { outgoingPlayerId, incomingPlayerId } = parsed.data;
+        await transferFantasyPlayer(userId, outgoingPlayerId, incomingPlayerId);
 
         return res.status(200).json({ success: true, outgoingPlayerId, incomingPlayerId });
     } catch (err: any) {
         const errorCode = String(err?.message || '');
-        const knownErrors = new Set(['player_not_found', 'outgoing_not_owned', 'incoming_unavailable', 'budget_exceeded']);
+        const knownErrors = new Set([
+            'player_not_found',
+            'outgoing_not_owned',
+            'incoming_unavailable',
+            'player_already_in_squad',
+            'squad_limit_reached',
+            'position_limit_reached',
+            'team_limit_reached',
+            'budget_exceeded',
+            'invalid_player',
+            'invalid_player_position',
+        ]);
+        if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
         if (knownErrors.has(errorCode)) return res.status(409).json({ success: false, error: errorCode });
-        console.error('/api/fantasy/transfer error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to transfer player');
+        console.error('/api/fantasy/transfer SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to transfer player');
     }
 });
 
 async function sendAuthenticatedSquad(req: Request, res: Response, userId: string) {
     try {
-        const firestore = getFirestoreDb();
-        const draftedSnapshot = await firestore
-            .collection('users')
-            .doc(userId)
-            .collection('drafted_players')
-            .get();
-
-        const squad: any[] = [];
-        draftedSnapshot.forEach(doc => {
-            squad.push(doc.data());
-        });
-
-        const totalValue = squad.reduce((sum, p) => sum + p.price, 0);
-
+        const result = await getFantasySquad(userId);
         return res.status(200).json({
             success: true,
             userId,
-            squad,
-            count: squad.length,
-            totalValue: totalValue.toFixed(1),
-            budgetRemaining: (200 - totalValue).toFixed(1)
+            ...result,
         });
     } catch (err: any) {
-        console.error('/api/fantasy/me/squad error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to fetch squad');
+        console.error('/api/fantasy/me/squad SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to fetch squad');
     }
 }
 
@@ -675,16 +673,536 @@ app.get('/api/fantasy/me/squad', async (req: Request, res: Response) => {
     return sendAuthenticatedSquad(req, res, authenticatedUserId);
 });
 
-// Initialize Firebase on startup (optional)
-// Uncomment if you want automatic Firebase initialization
-/*
-try {
-    initializeFirebase();
-    console.log('Firebase initialized on server startup');
-} catch (err) {
-    console.warn('Firebase initialization deferred (will initialize on first API call)');
-}
-*/
+app.post('/api/fantasy/squad/confirm', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = confirmSquadSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_squad_confirmation' });
+    }
+
+    try {
+        const confirmedAt = await confirmFantasySquad(
+            userId,
+            parsed.data.playerIds,
+            parsed.data.startingPlayerIds,
+            parsed.data.formation,
+            parsed.data.captainId,
+        );
+
+        return res.status(200).json({ success: true, status: 'confirmed', confirmedAt });
+    } catch (err: any) {
+        const errorCode = getSquadPlayerError(err);
+        if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
+        if ([
+            'player_unavailable',
+            'invalid_saved_squad',
+            'invalid_squad_composition',
+            'invalid_squad',
+            'invalid_formation',
+            'invalid_starting_xi',
+            'captain_must_start',
+            'team_limit_reached',
+            'squad_must_match_drafted_players',
+        ].includes(errorCode)) {
+            return res.status(409).json({ success: false, error: errorCode });
+        }
+        console.error('/api/fantasy/squad/confirm SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to confirm squad');
+    }
+});
+
+app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const walletRef = getFirestoreDb()
+            .collection('users')
+            .doc(userId)
+            .collection('wallets')
+            .doc('primary');
+        const walletSnapshot = await walletRef.get();
+        if (!walletSnapshot.exists) {
+            return res.status(200).json({ success: true, exists: false, wallet: null });
+        }
+
+        const storedWallet = walletSnapshot.data() || {};
+        const walletFields = [
+            'coins',
+            'pendingRevenue',
+            'claimedRevenue',
+            'availableEarningsMinor',
+            'lockedEarningsMinor',
+            'escrowedWagersMinor',
+            'pendingWithdrawalMinor',
+            'paidOutMinor',
+            'currency',
+            'currencyExponent',
+            'updatedAt',
+        ];
+        const wallet = Object.fromEntries(
+            walletFields
+                .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
+                .map((field) => [field, storedWallet[field]]),
+        );
+
+        return res.status(200).json({ success: true, exists: true, wallet });
+    } catch (err) {
+        console.error('/api/fantasy/me/wallet GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
+    }
+});
+
+app.get('/api/fantasy/leaderboard', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const leaderboard = await getFantasyLeaderboard();
+        const db = getFirestoreDb();
+        const profiles = leaderboard.rankings.length
+            ? await db.getAll(...leaderboard.rankings.map((manager) => db.collection('users').doc(manager.userId)))
+            : [];
+        const profilesById = new Map(profiles.map((profile) => [profile.id, profile.data() || {}]));
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const rankings = leaderboard.rankings.map((manager) => {
+            const profile = profilesById.get(manager.userId) || {};
+            const profileName = typeof profile.displayName === 'string' ? profile.displayName.trim() : '';
+            const authenticatedName = manager.userId === userId && typeof claims?.name === 'string'
+                ? claims.name.trim()
+                : '';
+            return {
+                ...manager,
+                name: (profileName || authenticatedName || 'Manager').slice(0, 64),
+            };
+        });
+
+        return res.status(200).json({
+            success: true,
+            gameweek: leaderboard.gameweek,
+            gameweekName: leaderboard.gameweekName,
+            rankings,
+        });
+    } catch (err) {
+        console.error('/api/fantasy/leaderboard GET error:', err);
+        return res.status(503).json({ success: false, error: 'fantasy_leaderboard_unavailable' });
+    }
+});
+
+app.get('/api/fantasy/history', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const gameweeks = await listArchivedGameweeks();
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({ success: true, gameweeks });
+    } catch (err) {
+        console.error('/api/fantasy/history GET error:', err);
+        return res.status(503).json({ success: false, error: 'fantasy_history_unavailable' });
+    }
+});
+
+app.get('/api/fantasy/history/:gameweek/scores', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const gameweek = Number(req.params.gameweek);
+    if (!/^\d+$/.test(req.params.gameweek) || !Number.isSafeInteger(gameweek) || gameweek < 1) {
+        return res.status(400).json({ success: false, error: 'invalid_gameweek' });
+    }
+
+    try {
+        const scores = await getArchivedGameweekScores(gameweek);
+        if (scores.length === 0) {
+            return res.status(404).json({ success: false, error: 'gameweek_history_not_found' });
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({ success: true, gameweek, scores });
+    } catch (err) {
+        console.error(`/api/fantasy/history/${gameweek}/scores GET error:`, err);
+        return res.status(503).json({ success: false, error: 'fantasy_history_unavailable' });
+    }
+});
+
+app.get('/api/forum/posts', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return res.status(400).json({ success: false, error: 'invalid_post_limit' });
+    }
+
+    try {
+        const db = getFirestoreDb();
+        const snapshot = await db
+            .collection('forum_posts')
+            .orderBy('createdAt', 'desc')
+            .limit(limit)
+            .get();
+        const postDocs = snapshot.docs.reverse();
+        const authorIds = [...new Set(postDocs.map((doc) => String(doc.get('authorId') || '')).filter(Boolean))];
+        const profiles = authorIds.length
+            ? await db.getAll(...authorIds.map((authorId) => db.collection('users').doc(authorId)))
+            : [];
+        const profileById = new Map(profiles.map((profile) => [profile.id, profile.data() || {}]));
+        const posts = postDocs.map((doc) => {
+            const post = doc.data();
+            const profile = profileById.get(String(post.authorId || '')) || {};
+            const rank = Number(profile.fantasyRank);
+            const weeklyPoints = Number(profile.weeklyPoints);
+            return {
+                ...post,
+                managerRank: Number.isSafeInteger(rank) && rank > 0 ? rank : null,
+                weeklyPoints: Number.isFinite(weeklyPoints) && weeklyPoints >= 0 ? weeklyPoints : null,
+                replyCount: Number.isSafeInteger(post.replyCount) ? post.replyCount : 0,
+            };
+        });
+        return res.status(200).json({ success: true, posts });
+    } catch (err: any) {
+        console.error('/api/forum/posts GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to fetch forum posts');
+    }
+});
+
+app.post('/api/forum/posts', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = forumPostSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_forum_post' });
+    }
+
+    try {
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const authorName = typeof claims?.name === 'string' && claims.name.trim()
+            ? claims.name.trim().slice(0, 64)
+            : 'Manager';
+        const db = getFirestoreDb();
+        const profile = await db.collection('users').doc(userId).get();
+        const profileData = profile.data() || {};
+        const rank = Number(profileData.fantasyRank);
+        const weeklyPoints = Number(profileData.weeklyPoints);
+        const postRef = db.collection('forum_posts').doc();
+        const post = {
+            id: postRef.id,
+            authorId: userId,
+            authorName,
+            managerRank: Number.isSafeInteger(rank) && rank > 0 ? rank : null,
+            weeklyPoints: Number.isFinite(weeklyPoints) && weeklyPoints >= 0 ? weeklyPoints : null,
+            room: parsed.data.room,
+            text: parsed.data.text,
+            replyCount: 0,
+            createdAt: new Date().toISOString(),
+        };
+        await postRef.create(post);
+        return res.status(201).json({ success: true, post });
+    } catch (err: any) {
+        console.error('/api/forum/posts POST error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to create forum post');
+    }
+});
+
+app.get('/api/forum/posts/:postId/replies', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const postRef = getFirestoreDb().collection('forum_posts').doc(req.params.postId);
+        const postSnapshot = await postRef.get();
+        if (!postSnapshot.exists) {
+            return res.status(404).json({ success: false, error: 'forum_post_not_found' });
+        }
+        const snapshot = await postRef.collection('replies')
+            .orderBy('createdAt', 'asc')
+            .limit(100)
+            .get();
+        return res.status(200).json({
+            success: true,
+            replies: snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })),
+        });
+    } catch (err: any) {
+        console.error('/api/forum/posts/:postId/replies GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to fetch forum replies');
+    }
+});
+
+app.post('/api/forum/posts/:postId/replies', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = forumReplySchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_forum_reply' });
+    }
+
+    try {
+        const db = getFirestoreDb();
+        const postRef = db.collection('forum_posts').doc(req.params.postId);
+        const replyRef = postRef.collection('replies').doc();
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const authorName = typeof claims?.name === 'string' && claims.name.trim()
+            ? claims.name.trim().slice(0, 64)
+            : 'Manager';
+        const profile = await db.collection('users').doc(userId).get();
+        const profileData = profile.data() || {};
+        const rank = Number(profileData.fantasyRank);
+        const weeklyPoints = Number(profileData.weeklyPoints);
+        const reply = {
+            id: replyRef.id,
+            authorId: userId,
+            authorName,
+            managerRank: Number.isSafeInteger(rank) && rank > 0 ? rank : null,
+            weeklyPoints: Number.isFinite(weeklyPoints) && weeklyPoints >= 0 ? weeklyPoints : null,
+            text: parsed.data.text,
+            mentions: [...new Set(parsed.data.text.match(/@[a-zA-Z0-9_.-]{1,64}/g) || [])],
+            replyToId: parsed.data.replyToId || null,
+            createdAt: new Date().toISOString(),
+        };
+        await db.runTransaction(async (transaction) => {
+            const postSnapshot = await transaction.get(postRef);
+            if (!postSnapshot.exists) {
+                throw new Error('forum_post_not_found');
+            }
+            transaction.create(replyRef, reply);
+            transaction.update(postRef, {
+                replyCount: FieldValue.increment(1),
+                updatedAt: reply.createdAt,
+            });
+        });
+        return res.status(201).json({ success: true, reply });
+    } catch (err: any) {
+        if (err instanceof Error && err.message === 'forum_post_not_found') {
+            return res.status(404).json({ success: false, error: 'forum_post_not_found' });
+        }
+        console.error('/api/forum/posts/:postId/replies POST error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to create forum reply');
+    }
+});
+
+app.get('/api/fantasy/challenges', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const collection = getFirestoreDb().collection('fantasy_challenges');
+        const [incomingSnapshot, outgoingSnapshot] = await Promise.all([
+            collection.where('targetUid', '==', userId).limit(50).get(),
+            collection.where('challengerUid', '==', userId).limit(50).get(),
+        ]);
+        const challenges = [...incomingSnapshot.docs, ...outgoingSnapshot.docs]
+            .map((doc) => {
+                const data = doc.data();
+                return { id: doc.id, status: data.status, gameweek: data.gameweek, finalScore: data.finalScore };
+            });
+        const acceptedChallenges = challenges.filter((challenge) => challenge.status === 'accepted' && !challenge.finalScore);
+        const gameweeks = [...new Set(acceptedChallenges.flatMap(({ gameweek }) =>
+            typeof gameweek === 'number' && Number.isInteger(gameweek) ? [gameweek] : []))];
+        const scoresByGameweek = new Map<number, Awaited<ReturnType<typeof getOfficialGameweekScores>>>();
+        await Promise.all(gameweeks.map(async (gameweek) => {
+            try {
+                scoresByGameweek.set(gameweek, await getOfficialGameweekScores(gameweek));
+            } catch (error) {
+                console.warn(`Unable to load official scores for challenge gameweek ${gameweek}:`, error);
+            }
+        }));
+        const sortNewest = async (docs: typeof incomingSnapshot.docs) => Promise.all(docs
+            .map(async (doc) => {
+                const data = doc.data();
+                const gameweek = Number(data.gameweek);
+                const scores = scoresByGameweek.get(gameweek);
+                let score = data.finalScore;
+                if (data.status === 'accepted' && !score && scores && Array.isArray(data.challengerLineup) && Array.isArray(data.targetLineup)) {
+                    try {
+                        const computed = resolveChallengeScore(
+                            scores.gameweek,
+                            scores.gameweekName,
+                            scores.isFinal,
+                            calculateChallengeLineupPoints(data.challengerLineup, scores.pointsByPlayer),
+                            calculateChallengeLineupPoints(data.targetLineup, scores.pointsByPlayer),
+                        );
+                        score = computed;
+                        if (computed.result === 'won' || computed.result === 'lost' || computed.result === 'draw') {
+                            let persistedScore: unknown = computed;
+                            await getFirestoreDb().runTransaction(async (transaction) => {
+                                const current = await transaction.get(doc.ref);
+                                if (!current.exists || current.data()?.status !== 'accepted') return;
+                                if (current.data()?.finalScore) {
+                                    persistedScore = current.data()?.finalScore;
+                                    return;
+                                }
+                                transaction.update(doc.ref, {
+                                    finalScore: computed,
+                                    finalizedAt: new Date().toISOString(),
+                                    updatedAt: new Date().toISOString(),
+                                });
+                            });
+                            score = persistedScore;
+                        }
+                    } catch (error) {
+                        console.warn(`Unable to calculate score for challenge ${doc.id}:`, error);
+                    }
+                }
+                return {
+                    ...data,
+                    id: doc.id,
+                    createdAt: String(data.createdAt || ''),
+                    ...(data.status === 'accepted' && score ? { score } : {}),
+                    ...(data.status === 'accepted' && !score ? {
+                        scoreStatus: !Array.isArray(data.challengerLineup) || !Array.isArray(data.targetLineup)
+                            ? 'lineup_snapshot_unavailable'
+                            : scores ? 'score_calculation_unavailable' : 'official_scores_unavailable',
+                    } : {}),
+                };
+            })
+        );
+        const sortByNewest = <T extends { createdAt: string }>(items: T[]) =>
+            items.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+        return res.status(200).json({
+            success: true,
+            incoming: sortByNewest(await sortNewest(incomingSnapshot.docs)),
+            outgoing: sortByNewest(await sortNewest(outgoingSnapshot.docs)),
+        });
+    } catch (err: any) {
+        console.error('/api/fantasy/challenges GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to fetch challenges');
+    }
+});
+
+app.post('/api/fantasy/challenges', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = createChallengeSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_challenge' });
+    }
+    if (parsed.data.opponentId === userId) {
+        return res.status(400).json({ success: false, error: 'cannot_challenge_self' });
+    }
+
+    try {
+        const opponent = await getFirebaseAdminAuth().getUser(parsed.data.opponentId);
+        if (parsed.data.sourcePostId) {
+            const sourcePost = await getFirestoreDb().collection('forum_posts').doc(parsed.data.sourcePostId).get();
+            if (!sourcePost.exists) {
+                return res.status(404).json({ success: false, error: 'source_post_not_found' });
+            }
+        }
+
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const challengerName = typeof claims?.name === 'string' && claims.name.trim()
+            ? claims.name.trim().slice(0, 64)
+            : 'Manager';
+        const ref = getFirestoreDb().collection('fantasy_challenges').doc();
+        const now = new Date().toISOString();
+        const challenge = {
+            id: ref.id,
+            challengerUid: userId,
+            challengerName,
+            targetUid: parsed.data.opponentId,
+            targetName: opponent.displayName || 'Manager',
+            sourcePostId: parsed.data.sourcePostId || null,
+            status: 'pending',
+            createdAt: now,
+            updatedAt: now,
+        };
+        await ref.create(challenge);
+        return res.status(201).json({ success: true, challenge });
+    } catch (err: any) {
+        if (err?.code === 'auth/user-not-found') {
+            return res.status(404).json({ success: false, error: 'opponent_not_found' });
+        }
+        console.error('/api/fantasy/challenges POST error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to create challenge');
+    }
+});
+
+app.post('/api/fantasy/challenges/:challengeId/respond', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = respondToChallengeSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_challenge_response' });
+    }
+
+    try {
+        const ref = getFirestoreDb().collection('fantasy_challenges').doc(req.params.challengeId);
+        let acceptanceData: {
+            gameweek: number;
+            gameweekName: string;
+            challengerLineup: ChallengeLineupPick[];
+            targetLineup: ChallengeLineupPick[];
+        } | undefined;
+        if (parsed.data.decision === 'accepted') {
+            const challengeSnapshot = await ref.get();
+            if (!challengeSnapshot.exists) return res.status(404).json({ success: false, error: 'challenge_not_found' });
+            const challengeData = challengeSnapshot.data() || {};
+            if (challengeData.targetUid !== userId) return res.status(403).json({ success: false, error: 'challenge_response_forbidden' });
+            if (challengeData.status !== 'pending') return res.status(409).json({ success: false, error: 'challenge_already_resolved' });
+            const challengerUid = challengeData.challengerUid;
+            const gameweek = await getChallengeGameweek();
+            const confirmedPicks = await listConfirmedStartingPlayers();
+            const challengerLineup = confirmedPicks
+                .filter((pick) => pick.userId === challengerUid)
+                .map((pick) => ({ fplPlayerId: pick.fplPlayerId, isCaptain: pick.isCaptain }));
+            const targetLineup = confirmedPicks
+                .filter((pick) => pick.userId === userId)
+                .map((pick) => ({ fplPlayerId: pick.fplPlayerId, isCaptain: pick.isCaptain }));
+            const isValidLineup = (lineup: ChallengeLineupPick[]) =>
+                lineup.length === 11 && lineup.filter((pick) => pick.isCaptain).length === 1;
+            if (!isValidLineup(challengerLineup)) {
+                return res.status(409).json({ success: false, error: 'challenger_lineup_not_confirmed' });
+            }
+            if (!isValidLineup(targetLineup)) {
+                return res.status(409).json({ success: false, error: 'target_lineup_not_confirmed' });
+            }
+            acceptanceData = {
+                gameweek: gameweek.id,
+                gameweekName: gameweek.name,
+                challengerLineup,
+                targetLineup,
+            };
+        }
+        const now = new Date().toISOString();
+        let result = '';
+        await getFirestoreDb().runTransaction(async (transaction) => {
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists) {
+                result = 'not_found';
+                return;
+            }
+            const challenge = snapshot.data() || {};
+            if (challenge.targetUid !== userId) {
+                result = 'not_allowed';
+                return;
+            }
+            if (challenge.status !== 'pending') {
+                result = 'already_resolved';
+                return;
+            }
+            transaction.update(ref, {
+                status: parsed.data.decision,
+                respondedAt: now,
+                updatedAt: now,
+                ...(acceptanceData || {}),
+            });
+            result = 'updated';
+        });
+        if (result === 'not_found') return res.status(404).json({ success: false, error: 'challenge_not_found' });
+        if (result === 'not_allowed') return res.status(403).json({ success: false, error: 'challenge_response_forbidden' });
+        if (result === 'already_resolved') return res.status(409).json({ success: false, error: 'challenge_already_resolved' });
+        return res.status(200).json({ success: true, status: parsed.data.decision });
+    } catch (err: any) {
+        console.error('/api/fantasy/challenges/:challengeId/respond error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to respond to challenge');
+    }
+});
 
 app.get("/constructor/mdrs-ui", (req: Request, res: Response) => {
     if (!hasConstructorAccess(req)) return res.status(404).end();
@@ -869,24 +1387,39 @@ function respondWithFirestoreError(res: Response, err: unknown, fallbackMessage:
     });
 }
 
+function respondWithFantasySqlError(res: Response, err: unknown, fallbackMessage: string): Response {
+    const message = err instanceof Error ? err.message : String(err);
+    const normalized = message.toLowerCase();
+    const unavailable = /database_url|econnrefused|econnreset|enotfound|etimedout|timeout|57p01|08000/.test(normalized);
+    const status = unavailable ? 503 : 500;
+
+    return res.status(status).json({
+        success: false,
+        error: unavailable ? "fantasy_database_unavailable" : "fantasy_database_error",
+        message: message || fallbackMessage,
+    });
+}
+
 function isFirestoreAvailabilityIssue(message: string): boolean {
     return /firestore .*failed|failed to initialize firebase|firebase_credentials|google_application_credentials|permission-denied|unavailable|deadline-exceeded|no firebase app/.test(message);
 }
 
-app.listen(port, () => {
-    console.log(`Express server listening on http://localhost:${port}`);
-    // List registered routes for debugging
-    try {
-        const routes: string[] = [];
-        // @ts-ignore access private stack for quick debug
-        app._router.stack.forEach((layer: any) => {
-            if (layer.route && layer.route.path) {
-                const methods = Object.keys(layer.route.methods).join(',').toUpperCase();
-                routes.push(`${methods} ${layer.route.path}`);
-            }
-        });
-        console.log('Registered routes:\n' + routes.join('\n'));
-    } catch (e) {
-        console.warn('Failed to enumerate routes', e);
-    }
-});
+export default app;
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+    app.listen(port, () => {
+        console.log(`Express server listening on http://localhost:${port}`);
+        try {
+            const routes: string[] = [];
+            app._router.stack.forEach((layer: any) => {
+                if (layer.route && layer.route.path) {
+                    const methods = Object.keys(layer.route.methods).join(',').toUpperCase();
+                    routes.push(`${methods} ${layer.route.path}`);
+                }
+            });
+            console.log('Registered routes:\n' + routes.join('\n'));
+        } catch (e) {
+            console.warn('Failed to enumerate routes', e);
+        }
+    });
+}

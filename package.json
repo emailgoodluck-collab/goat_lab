@@ -13,9 +13,11 @@
     "browser:namecheap": "node tools/namecheap_dns.mjs"
   },
   "dependencies": {
+    "@types/pg": "^8.23.1",
     "express": "^4.22.2",
     "firebase": "^12.18.0",
     "firebase-admin": "^14.3.0",
+    "pg": "^8.23.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {

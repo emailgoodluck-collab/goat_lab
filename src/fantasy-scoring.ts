@@ -1,0 +1,274 @@
+import { listConfirmedStartingPlayers, type ConfirmedStartingPlayer } from "./fantasy-sql.js";
+
+export interface FplEvent {
+    id: number;
+    name: string;
+    is_current: boolean;
+    is_next?: boolean;
+    finished: boolean;
+}
+
+export function selectRecentCompletedGameweeks(events: FplEvent[], count = 5): FplEvent[] {
+    if (!Number.isInteger(count) || count < 1) {
+        throw new Error("Completed gameweek count must be a positive integer.");
+    }
+    const completed = events
+        .filter((event) => event.finished)
+        .sort((left, right) => right.id - left.id)
+        .slice(0, count);
+    if (completed.length !== count) {
+        throw new Error(`Expected ${count} completed gameweeks; only ${completed.length} are available.`);
+    }
+    return completed;
+}
+
+interface FplBootstrapResponse {
+    events: FplEvent[];
+}
+
+interface FplLiveResponse {
+    elements: Array<{
+        id: number;
+        stats: { total_points: number };
+    }>;
+}
+
+export interface ManagerGameweekScore {
+    userId: string;
+    managerRank: number;
+    weeklyPoints: number;
+}
+
+export interface FantasyLeaderboard {
+    gameweek: number;
+    gameweekName: string;
+    isFinal: boolean;
+    rankings: ManagerGameweekScore[];
+}
+
+export interface ChallengeScoreResult {
+    gameweek: number;
+    gameweekName: string;
+    challengerPoints: number | null;
+    targetPoints: number | null;
+    result: "pending" | "live" | "won" | "lost" | "draw";
+}
+
+export interface ChallengeLineupPick {
+    fplPlayerId: number;
+    isCaptain: boolean;
+}
+
+export interface OfficialGameweekScores {
+    gameweek: number;
+    gameweekName: string;
+    isFinal: boolean;
+    pointsByPlayer: Map<number, number>;
+}
+
+let cachedLeaderboard: { expiresAt: number; value: FantasyLeaderboard } | null = null;
+let leaderboardRequest: Promise<FantasyLeaderboard> | null = null;
+let cachedGameweek: { expiresAt: number; value: FplEvent } | null = null;
+let gameweekRequest: Promise<FplEvent> | null = null;
+const officialScoresCache = new Map<number, { expiresAt: number; value: OfficialGameweekScores }>();
+const officialScoresRequests = new Map<number, Promise<OfficialGameweekScores>>();
+const CACHE_DURATION_MS = 60_000;
+
+async function fetchJson<T>(url: string): Promise<T> {
+    const response = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`FPL scoring feed returned HTTP ${response.status}.`);
+    return await response.json() as T;
+}
+
+export function calculateManagerGameweekScores(
+    picks: ConfirmedStartingPlayer[],
+    playerPoints: Map<number, number>,
+): Array<{ userId: string; weeklyPoints: number }> {
+    const scores = new Map<string, number>();
+    for (const pick of picks) {
+        const points = playerPoints.get(pick.fplPlayerId);
+        if (points === undefined || !Number.isSafeInteger(points)) {
+            throw new Error(`Missing official gameweek points for FPL player ${pick.fplPlayerId}.`);
+        }
+        const playerScore = points * (pick.isCaptain ? 2 : 1);
+        const managerScore = (scores.get(pick.userId) || 0) + playerScore;
+        if (!Number.isSafeInteger(managerScore)) throw new Error("Manager gameweek score overflow.");
+        scores.set(pick.userId, managerScore);
+    }
+
+    return Array.from(scores, ([userId, weeklyPoints]) => ({ userId, weeklyPoints }))
+        .sort((left, right) => right.weeklyPoints - left.weeklyPoints || left.userId.localeCompare(right.userId));
+}
+
+export function rankManagerGameweekScores(
+    scores: Array<{ userId: string; weeklyPoints: number }>,
+): ManagerGameweekScore[] {
+    let previousPoints: number | null = null;
+    let previousRank = 0;
+    return scores.map((score, index) => {
+        if (score.weeklyPoints !== previousPoints) previousRank = index + 1;
+        previousPoints = score.weeklyPoints;
+        return { ...score, managerRank: previousRank };
+    });
+}
+
+export function resolveChallengeScore(
+    gameweek: number,
+    gameweekName: string,
+    isFinal: boolean,
+    challengerPoints: number | null,
+    targetPoints: number | null,
+): ChallengeScoreResult {
+    if (challengerPoints === null || targetPoints === null) {
+        return { gameweek, gameweekName, challengerPoints, targetPoints, result: "pending" };
+    }
+    if (!isFinal) {
+        return { gameweek, gameweekName, challengerPoints, targetPoints, result: "live" };
+    }
+    return {
+        gameweek,
+        gameweekName,
+        challengerPoints,
+        targetPoints,
+        result: challengerPoints > targetPoints ? "won" : challengerPoints < targetPoints ? "lost" : "draw",
+    };
+}
+
+export function calculateChallengeLineupPoints(
+    lineup: ChallengeLineupPick[],
+    playerPoints: Map<number, number>,
+): number {
+    let total = 0;
+    for (const pick of lineup) {
+        const points = playerPoints.get(pick.fplPlayerId);
+        if (points === undefined || !Number.isSafeInteger(points)) {
+            throw new Error(`Missing official gameweek points for FPL player ${pick.fplPlayerId}.`);
+        }
+        total += points * (pick.isCaptain ? 2 : 1);
+        if (!Number.isSafeInteger(total)) throw new Error("Challenge gameweek score overflow.");
+    }
+    return total;
+}
+
+async function loadOfficialGameweekScores(gameweek: number): Promise<OfficialGameweekScores> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    const event = bootstrap.events.find((candidate) => candidate.id === gameweek);
+    if (!event) throw new Error(`FPL gameweek ${gameweek} is unavailable.`);
+    const live = await fetchJson<FplLiveResponse>(
+        `https://fantasy.premierleague.com/api/event/${event.id}/live/`,
+    );
+    if (!Array.isArray(live.elements)) throw new Error("FPL live response is missing player scores.");
+    const pointsByPlayer = new Map<number, number>();
+    for (const entry of live.elements) {
+        const points = Number(entry.stats?.total_points);
+        if (!Number.isInteger(entry.id) || !Number.isSafeInteger(points)) {
+            throw new Error("FPL live response contains invalid player scores.");
+        }
+        pointsByPlayer.set(entry.id, points);
+    }
+    return { gameweek: event.id, gameweekName: event.name, isFinal: event.finished, pointsByPlayer };
+}
+
+export async function getOfficialGameweekScores(gameweek: number): Promise<OfficialGameweekScores> {
+    const cached = officialScoresCache.get(gameweek);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    let request = officialScoresRequests.get(gameweek);
+    if (!request) {
+        request = loadOfficialGameweekScores(gameweek).then((value) => {
+            officialScoresCache.set(gameweek, { value, expiresAt: Date.now() + CACHE_DURATION_MS });
+            return value;
+        }).finally(() => {
+            officialScoresRequests.delete(gameweek);
+        });
+        officialScoresRequests.set(gameweek, request);
+    }
+    return request;
+}
+
+export function selectChallengeGameweek(events: FplEvent[]): FplEvent {
+    const event = events.find((candidate) => candidate.is_current && !candidate.finished)
+        || events.find((candidate) => candidate.is_next)
+        || events.find((candidate) => candidate.is_current)
+        || events.filter((candidate) => candidate.finished).sort((left, right) => right.id - left.id)[0];
+    if (!event) throw new Error("No current, upcoming, or completed FPL gameweek is available.");
+    return event;
+}
+
+async function loadCurrentGameweek(): Promise<FplEvent> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+
+    const event = bootstrap.events.find((candidate) => candidate.is_current)
+        || bootstrap.events.filter((candidate) => candidate.finished).sort((a, b) => b.id - a.id)[0];
+    if (!event) throw new Error("No current or completed FPL gameweek is available.");
+    return event;
+}
+
+export async function getChallengeGameweek(): Promise<FplEvent> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    return selectChallengeGameweek(bootstrap.events);
+}
+
+export async function getCurrentFantasyGameweek(): Promise<FplEvent> {
+    if (cachedGameweek && cachedGameweek.expiresAt > Date.now()) return cachedGameweek.value;
+    if (!gameweekRequest) {
+        gameweekRequest = loadCurrentGameweek().then((value) => {
+            cachedGameweek = { value, expiresAt: Date.now() + CACHE_DURATION_MS };
+            return value;
+        }).finally(() => {
+            gameweekRequest = null;
+        });
+    }
+    return gameweekRequest;
+}
+
+async function loadLeaderboard(): Promise<FantasyLeaderboard> {
+    const event = await getCurrentFantasyGameweek();
+
+    const live = await fetchJson<FplLiveResponse>(
+        `https://fantasy.premierleague.com/api/event/${event.id}/live/`,
+    );
+    if (!Array.isArray(live.elements)) throw new Error("FPL live response is missing player scores.");
+
+    const pointsByPlayer = new Map<number, number>();
+    for (const entry of live.elements) {
+        const points = Number(entry.stats?.total_points);
+        if (!Number.isInteger(entry.id) || !Number.isSafeInteger(points)) {
+            throw new Error("FPL live response contains invalid player scores.");
+        }
+        pointsByPlayer.set(entry.id, points);
+    }
+
+    const picks = await listConfirmedStartingPlayers();
+    const scores = calculateManagerGameweekScores(picks, pointsByPlayer);
+    return {
+        gameweek: event.id,
+        gameweekName: event.name,
+        isFinal: event.finished,
+        rankings: rankManagerGameweekScores(scores),
+    };
+}
+
+export async function getFantasyLeaderboard(): Promise<FantasyLeaderboard> {
+    if (cachedLeaderboard && cachedLeaderboard.expiresAt > Date.now()) return cachedLeaderboard.value;
+    if (!leaderboardRequest) {
+        leaderboardRequest = loadLeaderboard().then((value) => {
+            cachedLeaderboard = { value, expiresAt: Date.now() + CACHE_DURATION_MS };
+            return value;
+        }).finally(() => {
+            leaderboardRequest = null;
+        });
+    }
+    return leaderboardRequest;
+}
