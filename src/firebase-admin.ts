@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { initializeApp, cert, applicationDefault, getApps } from 'firebase-admin/app';
+import { initializeApp, cert, applicationDefault, getApps, type App } from 'firebase-admin/app';
 import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 
 let firestoreInstance: Firestore | null = null;
+let firebaseAdminApp: App | null = null;
+let authVerificationOnly = false;
 
 /**
  * Initialize Firebase Admin SDK.
@@ -22,19 +24,15 @@ export function initializeFirebase(): Firestore {
     }
 
     try {
-        // Initialize only if not already initialized
-        if (getApps().length === 0) {
-            const { credentialsJson, source } = resolveFirebaseCredentials();
-            initializeApp(credentialsJson
-                ? { credential: cert(JSON.parse(credentialsJson)) }
-                : { credential: applicationDefault() });
-            firestoreInstance = getFirestore();
-            console.log(`Firebase initialized successfully from ${source}`);
-            return firestoreInstance;
+        const app = getFirebaseAdminApp();
+        if (authVerificationOnly) {
+            throw new Error(
+                'Firestore is unavailable in Firebase auth-verification-only mode; configure Firebase Admin credentials to enable it.',
+            );
         }
 
-        firestoreInstance = getFirestore();
-        console.log('Firebase Admin app already initialized');
+        firestoreInstance = getFirestore(app);
+        console.log('Firebase Admin Firestore initialized successfully.');
         return firestoreInstance;
     } catch (error) {
         console.error('Failed to initialize Firebase:', error);
@@ -50,8 +48,51 @@ export function getFirestoreDb(): Firestore {
 }
 
 export function getFirebaseAdminAuth() {
-    initializeFirebase();
-    return getAuth();
+    return getAuth(getFirebaseAdminApp());
+}
+
+function getFirebaseAdminApp(): App {
+    if (firebaseAdminApp) return firebaseAdminApp;
+
+    const existingApp = getApps()[0];
+    if (existingApp) {
+        firebaseAdminApp = existingApp;
+        return existingApp;
+    }
+
+    const { credentialsJson, source } = resolveFirebaseCredentials();
+    if (credentialsJson) {
+        firebaseAdminApp = initializeApp({ credential: cert(JSON.parse(credentialsJson)) });
+        console.log(`Firebase Admin initialized from ${source}`);
+        return firebaseAdminApp;
+    }
+
+    if (process.env.FIREBASE_AUTH_VERIFY_ONLY?.trim().toLowerCase() === 'true') {
+        const projectId = getConfiguredProjectId();
+        firebaseAdminApp = initializeApp({ projectId });
+        authVerificationOnly = true;
+        console.log(`Firebase ID-token verification initialized for ${projectId} without admin credentials.`);
+        return firebaseAdminApp;
+    }
+
+    firebaseAdminApp = initializeApp({ credential: applicationDefault() });
+    console.log(`Firebase Admin initialized from ${source}`);
+    return firebaseAdminApp;
+}
+
+function getConfiguredProjectId(): string {
+    const projectId = process.env.GCLOUD_PROJECT?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim();
+    if (projectId) return projectId;
+
+    const firebaseConfig = process.env.FIREBASE_CONFIG?.trim();
+    if (firebaseConfig) {
+        const parsed = JSON.parse(firebaseConfig) as { projectId?: unknown };
+        if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+            return parsed.projectId.trim();
+        }
+    }
+
+    throw new Error('Firebase project ID is required for auth-verification-only mode.');
 }
 
 function resolveFirebaseCredentials(): { credentialsJson?: string; source: string } {
