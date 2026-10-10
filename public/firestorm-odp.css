@@ -156,6 +156,12 @@ button {
     letter-spacing: 0.03em;
 }
 
+.wallet-status {
+    color: var(--muted);
+    font-size: 0.78rem;
+    line-height: 1.4;
+}
+
 .topbar-link {
     padding: 10px 14px;
     border-radius: 12px;

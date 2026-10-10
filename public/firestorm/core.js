@@ -113,6 +113,9 @@ export function createFirestormCore() {
         arcade: normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE)),
         account: normalizeAccount(loadJson(LS_KEYS.account, DEFAULT_ACCOUNT)),
         wallet: normalizeWallet(loadJson(LS_KEYS.wallet, DEFAULT_WALLET)),
+        walletStatus: 'loading',
+        walletExists: null,
+        walletError: '',
         game: normalizeGame(loadJson(LS_KEYS.game, DEFAULT_GAME)),
         transferOutId: null,
         communityUserId: null,
@@ -134,6 +137,7 @@ export function createFirestormCore() {
         state.error = null;
         state.players = await loadRosterFromServer();
         await loadAuthenticatedSquad(state);
+        await refreshWallet();
         tickRevenue();
         touchAccount();
         if (!state.activePlayerId && state.players.length > 0) {
@@ -173,11 +177,67 @@ export function createFirestormCore() {
     }
 
     function getWalletBalance() {
-        return Number(state.wallet.coins ?? 0);
+        return state.walletStatus === 'demo' || state.walletStatus === 'ready'
+            ? Number(state.wallet.coins ?? 0)
+            : 0;
+    }
+
+    function getWalletStatusLabel() {
+        if (state.walletStatus === 'loading') return 'Loading your wallet…';
+        if (state.walletStatus === 'unavailable') return state.walletError || 'Wallet could not load';
+        if (state.walletStatus === 'ready' && state.walletExists === false) return 'No wallet account yet';
+        if (state.walletStatus === 'ready') return 'Live wallet';
+        return 'Demo only — no real funds';
+    }
+
+    function formatWalletAmount(amountMinor) {
+        const exponent = Number(state.wallet.currencyExponent ?? 2);
+        const currency = String(state.wallet.currency || 'USD').toUpperCase();
+        const amount = Number(amountMinor ?? 0);
+        if (!Number.isInteger(exponent)
+            || exponent < 0
+            || exponent > 4
+            || !/^[A-Z]{3}$/.test(currency)
+            || !Number.isSafeInteger(amount)) {
+            return 'Unavailable';
+        }
+        try {
+            return new Intl.NumberFormat(undefined, {
+                style: 'currency',
+                currency,
+                minimumFractionDigits: exponent,
+                maximumFractionDigits: exponent,
+            }).format(amount / (10 ** exponent));
+        } catch (error) {
+            console.error('Wallet currency formatting failed:', error);
+            return 'Unavailable';
+        }
+    }
+
+    function getAvailableEarningsFormatted() {
+        if (state.walletStatus === 'demo') return formatDollars(getWalletBalance());
+        if (state.walletStatus === 'ready') return formatWalletAmount(state.wallet.availableEarningsMinor);
+        return '—';
+    }
+
+    function getPendingWithdrawalFormatted() {
+        if (state.walletStatus === 'demo') return formatDollars(getPendingRevenue());
+        if (state.walletStatus === 'ready') return formatWalletAmount(state.wallet.pendingWithdrawalMinor);
+        return '—';
+    }
+
+    function getWalletDetailAmounts() {
+        return {
+            locked: formatWalletAmount(state.wallet.lockedEarningsMinor),
+            escrowed: formatWalletAmount(state.wallet.escrowedWagersMinor),
+            paidOut: formatWalletAmount(state.wallet.paidOutMinor),
+        };
     }
 
     function getPendingRevenue() {
-        return Number(state.wallet.pendingRevenue ?? 0);
+        return state.walletStatus === 'demo' || state.walletStatus === 'ready'
+            ? Number(state.wallet.pendingRevenue ?? 0)
+            : 0;
     }
 
     function getClaimedRevenue() {
@@ -193,6 +253,7 @@ export function createFirestormCore() {
     }
 
     function getWithdrawableBalance() {
+        if (state.walletStatus !== 'demo') return 0;
         if (state.account.kycStatus !== 'verified') {
             return 0;
         }
@@ -546,6 +607,7 @@ export function createFirestormCore() {
     }
 
     function setSkipMode(skipMode) {
+        if (!ensureDemoWallet('change revenue settings')) return;
         state.wallet.skipMode = Boolean(skipMode);
         saveWallet();
         appendSystem(state.wallet.skipMode ? 'Revenue will stack in the pending vault.' : 'Revenue now flows directly to spendable coins.');
@@ -553,6 +615,7 @@ export function createFirestormCore() {
     }
 
     function claimPendingRevenue() {
+        if (!ensureDemoWallet('claim demo revenue')) return;
         const amount = Number(state.wallet.pendingRevenue ?? 0);
         if (amount <= 0) {
             appendSystem('No pending revenue is ready to claim yet.');
@@ -570,6 +633,7 @@ export function createFirestormCore() {
     }
 
     function requestWithdrawal() {
+        if (!ensureDemoWallet('request a demo withdrawal')) return;
         if (state.account.kycStatus !== 'verified') {
             appendSystem('Withdrawal is locked until KYC verification is complete.');
             emit();
@@ -716,6 +780,7 @@ export function createFirestormCore() {
     }
 
     function tickRevenue() {
+        if (state.walletStatus !== 'demo') return;
         const now = Date.now();
         const lastTick = Date.parse(state.wallet.lastTickAt || '') || now;
         const elapsedMinutes = Math.max(0, (now - lastTick) / 60000);
@@ -744,26 +809,37 @@ export function createFirestormCore() {
 
     function awardWalletRevenue(coins, xp, revenueMultiplier = 0.25) {
         const earned = clamp(Number((coins * revenueMultiplier).toFixed(2)), 0, 99);
-        if (state.wallet.skipMode) {
-            state.wallet.pendingRevenue = Number((state.wallet.pendingRevenue + earned).toFixed(2));
-        } else {
-            state.wallet.coins = Number((state.wallet.coins + earned).toFixed(2));
+        if (state.walletStatus === 'demo') {
+            if (state.wallet.skipMode) {
+                state.wallet.pendingRevenue = Number((state.wallet.pendingRevenue + earned).toFixed(2));
+            } else {
+                state.wallet.coins = Number((state.wallet.coins + earned).toFixed(2));
+            }
+            saveWallet();
         }
 
         state.account.xp += xp;
         state.account.trustScore = clamp(state.account.trustScore + 1, 0, 100);
         syncAccountLevel();
-        saveWallet();
         saveAccount();
     }
 
     function awardAccountProgress(coins, xp, trust) {
-        state.wallet.coins = Number((state.wallet.coins + coins).toFixed(2));
+        if (state.walletStatus === 'demo') {
+            state.wallet.coins = Number((state.wallet.coins + coins).toFixed(2));
+            saveWallet();
+        }
         state.account.xp += xp;
         state.account.trustScore = clamp(state.account.trustScore + trust, 0, 100);
         syncAccountLevel();
-        saveWallet();
         saveAccount();
+    }
+
+    function ensureDemoWallet(action) {
+        if (state.walletStatus === 'demo') return true;
+        appendSystem('Real wallet balances are read-only here. ' + action + ' is not available.');
+        emit();
+        return false;
     }
 
     function touchAccount() {
@@ -793,6 +869,7 @@ export function createFirestormCore() {
     }
 
     function saveWallet() {
+        if (state.walletStatus !== 'demo') return;
         localStorage.setItem(LS_KEYS.wallet, JSON.stringify(state.wallet));
     }
 
@@ -810,6 +887,10 @@ export function createFirestormCore() {
         getBudgetRemaining,
         getSquadBudget: () => SQUAD_BUDGET,
         getWalletBalance,
+        getWalletStatusLabel,
+        getAvailableEarningsFormatted,
+        getPendingWithdrawalFormatted,
+        getWalletDetailAmounts,
         getPendingRevenue,
         getClaimedRevenue,
         coinsToDollars,
@@ -848,6 +929,7 @@ export function createFirestormCore() {
         removeWallet,
         updateWallet,
         tickRevenue,
+        refreshWallet,
         getTopPlayers,
         getRouteDescriptor,
         ARCADE_QUESTIONS,
@@ -895,6 +977,84 @@ async function loadRosterFromServer() {
                 status: 401,
                 headers: { 'Content-Type': 'application/json' },
             });
+        }
+
+        async function refreshWallet() {
+            const user = await getFantasyUser();
+            if (!user) {
+                state.walletStatus = 'demo';
+                state.walletExists = null;
+                state.walletError = '';
+                emit();
+                return;
+            }
+
+            state.walletStatus = 'loading';
+            state.walletExists = null;
+            state.walletError = '';
+            state.wallet = normalizeWallet({
+                coins: 0,
+                pendingRevenue: 0,
+                claimedRevenue: 0,
+                availableEarningsMinor: 0,
+                lockedEarningsMinor: 0,
+                escrowedWagersMinor: 0,
+                pendingWithdrawalMinor: 0,
+                paidOutMinor: 0,
+                currency: 'USD',
+                currencyExponent: 2,
+            });
+            emit();
+
+            try {
+                const response = await authenticatedRequest('/fantasy/me/wallet');
+                if (!response.ok) {
+                    const payload = await response.json().catch((error) => {
+                        console.error('Wallet error response could not be parsed:', error);
+                        return {};
+                    });
+                    const errors = {
+                        auth_required: 'Sign in to view your wallet.',
+                        invalid_auth_token: 'Your sign-in expired. Sign in again to view your wallet.',
+                        wallet_access_denied: 'You do not have permission to view this wallet.',
+                        firestore_unavailable: 'Wallet service is temporarily unavailable.',
+                    };
+                    state.walletStatus = 'unavailable';
+                    state.walletError = errors[payload.error] || 'Wallet could not load.';
+                    console.error('Wallet request failed:', response.status, payload.error || 'unknown_error');
+                    return;
+                }
+
+                const payload = await response.json();
+                if (payload.success !== true || (payload.exists !== false && payload.exists !== true)) {
+                    throw new Error('Wallet response did not match the expected format.');
+                }
+                if (payload.exists && (!payload.wallet || typeof payload.wallet !== 'object')) {
+                    throw new Error('Wallet response is missing its wallet data.');
+                }
+
+                state.walletExists = payload.exists;
+                state.wallet = normalizeWallet({
+                    ...(payload.wallet || {}),
+                    coins: payload.wallet?.coins ?? 0,
+                    pendingRevenue: payload.wallet?.pendingRevenue ?? 0,
+                    claimedRevenue: payload.wallet?.claimedRevenue ?? 0,
+                    availableEarningsMinor: payload.wallet?.availableEarningsMinor ?? 0,
+                    lockedEarningsMinor: payload.wallet?.lockedEarningsMinor ?? 0,
+                    escrowedWagersMinor: payload.wallet?.escrowedWagersMinor ?? 0,
+                    pendingWithdrawalMinor: payload.wallet?.pendingWithdrawalMinor ?? 0,
+                    paidOutMinor: payload.wallet?.paidOutMinor ?? 0,
+                    currency: payload.wallet?.currency ?? 'USD',
+                    currencyExponent: payload.wallet?.currencyExponent ?? 2,
+                });
+                state.walletStatus = 'ready';
+            } catch (error) {
+                state.walletStatus = 'unavailable';
+                state.walletError = 'Wallet could not load. Try refreshing.';
+                console.error('Wallet refresh failed:', error);
+            } finally {
+                emit();
+            }
         }
 
         return fetch(`${API_BASE}${path}`, {
@@ -995,6 +1155,13 @@ function normalizeWallet(value) {
         pendingRevenue: Number(value.pendingRevenue ?? DEFAULT_WALLET.pendingRevenue),
         claimedRevenue: Number(value.claimedRevenue ?? DEFAULT_WALLET.claimedRevenue),
         withdrawable: Number(value.withdrawable ?? DEFAULT_WALLET.withdrawable),
+        availableEarningsMinor: Number(value.availableEarningsMinor ?? 0),
+        lockedEarningsMinor: Number(value.lockedEarningsMinor ?? 0),
+        escrowedWagersMinor: Number(value.escrowedWagersMinor ?? 0),
+        pendingWithdrawalMinor: Number(value.pendingWithdrawalMinor ?? 0),
+        paidOutMinor: Number(value.paidOutMinor ?? 0),
+        currency: String(value.currency ?? 'USD'),
+        currencyExponent: Number(value.currencyExponent ?? 2),
         skipMode: Boolean(value.skipMode ?? DEFAULT_WALLET.skipMode),
         lastTickAt: String(value.lastTickAt || DEFAULT_WALLET.lastTickAt),
     };

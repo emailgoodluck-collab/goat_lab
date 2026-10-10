@@ -2,8 +2,11 @@ import { escapeHtml } from '../ui.js';
 
 export function renderProfileRoute(core) {
     const walletBalance = core.getWalletBalance();
-    const pendingRevenue = core.getPendingRevenue();
     const withdrawable = core.getWithdrawableBalance();
+    const walletStatus = core.state.walletStatus;
+    const isDemoWallet = walletStatus === 'demo';
+    const isLiveWallet = walletStatus === 'ready';
+    const walletAmounts = core.getWalletDetailAmounts();
 
     return `
         <section class="route-grid route-grid--profile">
@@ -47,37 +50,48 @@ export function renderProfileRoute(core) {
                     <div class="route-panel__head">
                         <div>
                             <p class="eyebrow">Wager wallet</p>
-                            <h2>Earned-only coins</h2>
+                            <h2>Wallet balance</h2>
                         </div>
+                        <button type="button" class="action-btn action-btn--ghost" data-action="refresh-wallet">Refresh</button>
                     </div>
 
+                    <p class="wallet-status" role="status">${escapeHtml(core.getWalletStatusLabel())}</p>
+                    ${walletStatus === 'unavailable' ? '<p class="empty-state">Your balance is hidden until the wallet can be reached. Demo values are never shown as your real balance.</p>' : ''}
                     <div class="wallet-card">
                         <div>
-                            <span>Spendable coins</span>
-                            <strong>${walletBalance.toFixed(0)}</strong>
+                            <span>${isDemoWallet ? 'Demo spendable coins' : 'Available earnings'}</span>
+                            <strong>${escapeHtml(core.getAvailableEarningsFormatted())}</strong>
                         </div>
                         <div>
-                            <span>Pending revenue</span>
-                            <strong>${pendingRevenue.toFixed(1)}</strong>
+                            <span>${isDemoWallet ? 'Demo pending revenue' : 'Pending withdrawal'}</span>
+                            <strong>${escapeHtml(core.getPendingWithdrawalFormatted())}</strong>
                         </div>
                         <div>
-                            <span>Withdrawable</span>
-                            <strong>${withdrawable.toFixed(0)}</strong>
+                            <span>${isDemoWallet ? 'Demo withdrawable' : 'Coins / withdrawable'}</span>
+                            <strong>${isDemoWallet ? withdrawable.toFixed(0) : isLiveWallet ? `${walletBalance.toFixed(0)} coins · not enabled` : '—'}</strong>
                         </div>
                     </div>
 
-                    <div class="wallet-switch">
+                    ${isLiveWallet ? `
+                    <div class="identity-stack">
+                        <div class="identity-step"><span>•</span><div><strong>Locked earnings</strong><p>${escapeHtml(walletAmounts.locked)}</p></div></div>
+                        <div class="identity-step"><span>•</span><div><strong>Escrowed wagers</strong><p>${escapeHtml(walletAmounts.escrowed)}</p></div></div>
+                        <div class="identity-step"><span>•</span><div><strong>Paid out to date</strong><p>${escapeHtml(walletAmounts.paidOut)}</p></div></div>
+                    </div>` : ''}
+
+                    ${isDemoWallet ? `<div class="wallet-switch">
                         <div>
-                            <strong>Skip and wait</strong>
-                            <span>Keep revenue pending until you claim it for wagering.</span>
+                            <strong>Local demo only</strong>
+                            <span>These controls change sample values in this browser, not real funds.</span>
                         </div>
                         <button type="button" class="action-btn action-btn--ghost" data-action="toggle-skip-mode" data-mode="true">Wait for revenue</button>
                         <button type="button" class="action-btn action-btn--ghost" data-action="toggle-skip-mode" data-mode="false">Auto-credit now</button>
-                    </div>
-
+                    </div>` : ''}
                     <div class="profile-actions">
-                        <button type="button" class="action-btn" data-action="claim-revenue">Claim revenue</button>
-                        <button type="button" class="action-btn action-btn--ghost" data-action="request-withdrawal">Request withdrawal</button>
+                        ${isDemoWallet ? `
+                            <button type="button" class="action-btn" data-action="claim-revenue">Claim demo revenue</button>
+                            <button type="button" class="action-btn action-btn--ghost" data-action="request-withdrawal">Request demo withdrawal</button>
+                        ` : '<p>Claiming, wagering, and withdrawals are unavailable until real wallet transactions are connected.</p>'}
                     </div>
                 </article>
 

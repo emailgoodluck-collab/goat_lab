@@ -42,15 +42,16 @@ app.innerHTML = `
 
             <div class="topbar-actions">
                 <div class="topbar-metric">
-                    <span>Balance</span>
-                    <strong>$<span id="walletDollars">0.00</span></strong>
+                    <span>Available</span>
+                    <strong id="walletDollars">—</strong>
                     <small><span id="walletCoins">75</span> coins</small>
                 </div>
                 <div class="topbar-metric">
-                    <span>Pending</span>
-                    <strong>$<span id="pendingDollars">0.00</span></strong>
+                    <span>Pending withdrawal</span>
+                    <strong id="pendingDollars">—</strong>
                     <small><span id="pendingRevenue">18.0</span> coins</small>
                 </div>
+                <span id="walletStatus" class="wallet-status" role="status">Demo only — no real funds</span>
                 <div class="topbar-metric">
                     <span>Selected</span>
                     <strong><span id="selectedCount">0</span>/15</strong>
@@ -151,6 +152,7 @@ const pendingDollars = document.getElementById('pendingDollars');
 const progressLabel = document.getElementById('progressLabel');
 const progressStat = document.getElementById('progressStat');
 const walletStat = document.getElementById('walletStat');
+const walletStatus = document.getElementById('walletStatus');
 const progressFill = document.getElementById('progressFill');
 const selectedCount = document.getElementById('selectedCount');
 const navLinks = Array.from(document.querySelectorAll('.route-nav__link'));
@@ -173,13 +175,19 @@ function syncShell(route) {
     activeTierLabel.textContent = activePlayer ? activePlayer.stats.tier : 'Novice';
     guestChip.textContent = core.state.guestId;
     walletCoins.textContent = String(core.getWalletBalance().toFixed(0));
-    walletDollars.textContent = core.coinsToDollars(core.getWalletBalance()).toFixed(2);
+    walletDollars.textContent = core.getAvailableEarningsFormatted();
     pendingRevenue.textContent = core.getPendingRevenue().toFixed(1);
-    pendingDollars.textContent = core.coinsToDollars(core.getPendingRevenue()).toFixed(2);
+    pendingDollars.textContent = core.getPendingWithdrawalFormatted();
+    walletStatus.textContent = core.getWalletStatusLabel();
+    walletStatus.title = core.getWalletStatusLabel();
     selectedCount.textContent = String(core.getSelectedPlayers().length);
     progressLabel.textContent = core.getProgressionLabel();
     progressStat.textContent = `${core.getProgressionPercent()}% to next tier`;
-    walletStat.textContent = `${core.formatDollars(core.getWalletBalance())} · ${core.getWalletBalance().toFixed(0)} spendable coins`;
+    walletStat.textContent = core.state.walletStatus === 'demo'
+        ? `Demo only · ${core.getWalletBalance().toFixed(0)} coins`
+        : core.state.walletStatus === 'ready'
+            ? `${core.getAvailableEarningsFormatted()} available · ${core.getWalletBalance().toFixed(0)} coins`
+            : core.getWalletStatusLabel();
     progressFill.style.width = `${core.getProgressionPercent()}%`;
     kycChip.textContent = `KYC: ${core.getKycSummary()}`;
     kycDialogStatus.textContent = core.getKycSummary();
@@ -229,6 +237,11 @@ document.addEventListener('click', (event) => {
 
     if (name === 'navigate') {
         location.hash = action.dataset.route || 'fantasy';
+        return;
+    }
+
+    if (name === 'refresh-wallet') {
+        void core.refreshWallet();
         return;
     }
 
