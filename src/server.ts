@@ -2,7 +2,8 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
+import { getFirebaseAdminAuth } from "./firebase-admin.js";
+import { FirestoreWalletReadError, readFirestoreWallet } from "./firebase-firestore-rest.js";
 import {
     calculateChallengeLineupPoints,
     getChallengeGameweek,
@@ -683,40 +684,29 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
 
+    const idToken = req.header("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (!idToken) {
+        return res.status(401).json({ success: false, error: "auth_required" });
+    }
+
     try {
-        const walletRef = getFirestoreDb()
-            .collection('users')
-            .doc(userId)
-            .collection('wallets')
-            .doc('primary');
-        const walletSnapshot = await walletRef.get();
-        if (!walletSnapshot.exists) {
+        const wallet = await readFirestoreWallet(userId, idToken);
+        if (!wallet) {
             return res.status(200).json({ success: true, exists: false, wallet: null });
         }
-
-        const storedWallet = walletSnapshot.data() || {};
-        const walletFields = [
-            'coins',
-            'pendingRevenue',
-            'claimedRevenue',
-            'availableEarningsMinor',
-            'lockedEarningsMinor',
-            'escrowedWagersMinor',
-            'pendingWithdrawalMinor',
-            'paidOutMinor',
-            'currency',
-            'currencyExponent',
-            'updatedAt',
-        ];
-        const wallet = Object.fromEntries(
-            walletFields
-                .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
-                .map((field) => [field, storedWallet[field]]),
-        );
 
         return res.status(200).json({ success: true, exists: true, wallet });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
+        if (err instanceof FirestoreWalletReadError) {
+            const status = err.status === 401 ? 401 : err.status === 403 ? 403 : 503;
+            const error = status === 401
+                ? "invalid_auth_token"
+                : status === 403
+                    ? "wallet_access_denied"
+                    : "firestore_unavailable";
+            return res.status(status).json({ success: false, error });
+        }
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
     }
 });

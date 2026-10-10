@@ -12,7 +12,7 @@ gcloud auth login
 gcloud config set project fantasy-edge-2hlqj
 ```
 
-3. Ensure the Cloud Run runtime service account can access Firestore and Firebase Auth. Grant it a least-privilege role in Google Cloud IAM, such as `Cloud Datastore User`, and do not put a service-account JSON key in the container.
+3. The API verifies Firebase ID tokens without a service-account key. The wallet read forwards the caller's verified ID token to Firestore so Firestore Security Rules authorize access as that user; it does not require Firestore Admin credentials.
 
 4. Set the Firebase web API key in the current PowerShell session:
 
@@ -50,3 +50,7 @@ curl.exe -i -X POST https://fantasy-edge-2hlqj.web.app/api/fantasy/draft -H 'Con
 The player request should return the Firestore catalogue. The draft request should return `401 auth_required` because it has no Firebase bearer token.
 
 Never commit Firebase admin JSON keys, browser profiles, or runtime secrets.
+
+## Wallet access
+
+`GET /api/fantasy/me/wallet` reads `/users/{uid}/wallets/primary` through the Firestore REST API using the same Firebase ID token that the caller supplied. Firestore Security Rules enforce the existing owner-only read rule. Existing wallet balances remain in Firestore; the API does not substitute empty balances if Firestore is unavailable or denies access. No Firebase Admin service-account key or billing change is required for this read path.
