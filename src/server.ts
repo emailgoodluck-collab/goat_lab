@@ -16,6 +16,8 @@ import { syncPlayersToSql } from "./fpl-sync.js";
 import {
     clearFantasySquad,
     confirmFantasySquad,
+    lockFantasySeasonRoster,
+    replaceFantasySquad,
     type ChallengeAcceptance,
     createFantasyChallenge,
     createFantasyForumPost,
@@ -119,6 +121,9 @@ const confirmSquadSchema = z.object({
     formation: z.string().min(1).max(16),
     captainId: fantasyPlayerIdSchema,
     startingPlayerIds: z.array(fantasyPlayerIdSchema).length(11).refine((ids) => new Set(ids).size === ids.length),
+});
+const replaceSquadSchema = z.object({
+    playerIds: z.array(fantasyPlayerIdSchema).length(15).refine((ids) => new Set(ids).size === ids.length),
 });
 const forumPostSchema = z.object({
     room: z.string().trim().min(1).max(64).regex(/^[a-z0-9-]+$/i),
@@ -519,6 +524,7 @@ app.post('/api/fantasy/draft', async (req: Request, res: Response) => {
         if ([
             'player_unavailable',
             'player_already_in_squad',
+            'season_roster_locked',
             'squad_limit_reached',
             'position_limit_reached',
             'team_limit_reached',
@@ -559,6 +565,9 @@ app.post('/api/fantasy/undraft', async (req: Request, res: Response) => {
         if (getSquadPlayerError(err) === 'player_not_drafted_by_user') {
             return res.status(409).json({ success: false, error: 'player_not_drafted_by_user' });
         }
+        if (getSquadPlayerError(err) === 'season_roster_locked') {
+            return res.status(409).json({ success: false, error: 'season_roster_locked' });
+        }
         console.error('/api/fantasy/undraft SQL error:', err);
         return respondWithFantasySqlError(res, err, 'Failed to undraft player');
     }
@@ -572,8 +581,61 @@ app.post('/api/fantasy/squad/clear', async (req: Request, res: Response) => {
         const clearedCount = await clearFantasySquad(userId);
         return res.status(200).json({ success: true, clearedCount });
     } catch (err: any) {
+        if (getSquadPlayerError(err) === 'season_roster_locked') {
+            return res.status(409).json({ success: false, error: 'season_roster_locked' });
+        }
         console.error('/api/fantasy/squad/clear SQL error:', err);
         return respondWithFantasySqlError(res, err, 'Failed to clear squad');
+    }
+});
+
+app.post('/api/fantasy/squad/replace', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = replaceSquadSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_squad_replacement' });
+    }
+
+    try {
+        await replaceFantasySquad(userId, parsed.data.playerIds);
+        return res.status(200).json({ success: true, replaced: true });
+    } catch (err: any) {
+        const errorCode = getSquadPlayerError(err);
+        if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
+        if ([
+            'player_unavailable',
+            'season_roster_locked',
+            'invalid_squad_composition',
+            'invalid_squad',
+            'team_limit_reached',
+        ].includes(errorCode)) {
+            return res.status(409).json({ success: false, error: errorCode });
+        }
+        console.error('/api/fantasy/squad/replace SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to replace squad');
+    }
+});
+
+app.post('/api/fantasy/squad/lock', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const rosterLock = await lockFantasySeasonRoster(userId);
+        return res.status(200).json({ success: true, status: 'locked', rosterLock });
+    } catch (err: any) {
+        const errorCode = getSquadPlayerError(err);
+        if ([
+            'invalid_squad_composition',
+            'invalid_squad',
+            'team_limit_reached',
+        ].includes(errorCode)) {
+            return res.status(409).json({ success: false, error: errorCode });
+        }
+        console.error('/api/fantasy/squad/lock SQL error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to lock season squad');
     }
 });
 
@@ -664,6 +726,7 @@ app.post('/api/fantasy/squad/confirm', async (req: Request, res: Response) => {
         if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
         if ([
             'player_unavailable',
+            'season_roster_not_locked',
             'invalid_saved_squad',
             'invalid_squad_composition',
             'invalid_squad',

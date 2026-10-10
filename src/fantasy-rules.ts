@@ -70,26 +70,8 @@ export function validateConfirmedSquad(
     formation: string,
     captainId: string,
 ): string | null {
-    if (squad.length !== SQUAD_SIZE || new Set(squad.map((player) => player.id)).size !== SQUAD_SIZE) {
-        return "invalid_squad_composition";
-    }
-
-    const requiredCounts: Record<FantasyPosition, number> = {
-        GK: 2,
-        DEF: 5,
-        MID: 5,
-        FW: 3,
-    };
-    const counts = countPositions(squad);
-    if (Object.entries(requiredCounts).some(([position, count]) => counts[position as FantasyPosition] !== count)) {
-        return "invalid_squad_composition";
-    }
-    if (squad.some((player) => !isValidPlayer(player)) || squad.reduce((total, player) => total + player.price, 0) > SQUAD_BUDGET) {
-        return "invalid_squad";
-    }
-    if (squad.some((player) => squad.filter((candidate) => candidate.team === player.team).length > 3)) {
-        return "team_limit_reached";
-    }
+    const squadIssue = validateSeasonSquad(squad);
+    if (squadIssue) return squadIssue;
     if (!STARTING_FORMATIONS.has(formation)) return "invalid_formation";
 
     const startingIds = new Set(startingPlayerIds);
@@ -110,6 +92,30 @@ export function validateConfirmedSquad(
     }
     if (!startingIds.has(captainId)) return "captain_must_start";
 
+    return null;
+}
+
+export function validateSeasonSquad(squad: SquadPlayer[]): string | null {
+    if (squad.length !== SQUAD_SIZE || new Set(squad.map((player) => player.id)).size !== SQUAD_SIZE) {
+        return "invalid_squad_composition";
+    }
+
+    const requiredCounts: Record<FantasyPosition, number> = {
+        GK: 2,
+        DEF: 5,
+        MID: 5,
+        FW: 3,
+    };
+    const counts = countPositions(squad);
+    if (Object.entries(requiredCounts).some(([position, count]) => counts[position as FantasyPosition] !== count)) {
+        return "invalid_squad_composition";
+    }
+    if (squad.some((player) => !isValidPlayer(player)) || squad.reduce((total, player) => total + player.price, 0) > SQUAD_BUDGET) {
+        return "invalid_squad";
+    }
+    if (squad.some((player) => squad.filter((candidate) => candidate.team === player.team).length > 3)) {
+        return "team_limit_reached";
+    }
     return null;
 }
 

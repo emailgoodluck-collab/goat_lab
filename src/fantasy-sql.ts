@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
     SQUAD_BUDGET,
     validateConfirmedSquad,
+    validateSeasonSquad,
     validateSquadAddition,
     type SquadPlayer,
 } from "./fantasy-rules.js";
@@ -189,6 +190,7 @@ interface PlayerRow extends QueryResultRow {
 }
 
 const GAMEWEEK_KEY = process.env.FANTASY_GAMEWEEK_KEY?.trim() || "current";
+const SEASON_KEY = process.env.FANTASY_SEASON_KEY?.trim() || "2026/27";
 const PLAYER_BATCH_SIZE = 250;
 const PLAYER_PARAMETER_COUNT = 14;
 let pool: Pool | undefined;
@@ -230,6 +232,19 @@ async function inTransaction<T>(operation: (client: PoolClient) => Promise<T>): 
 
 async function lockUser(client: PoolClient, userId: string): Promise<void> {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`gdf:${userId}`]);
+}
+
+async function getSeasonRosterLock(client: PoolClient, userId: string) {
+    const result = await client.query<{
+        player_ids: string[];
+        confirmed_at: Date | string;
+    }>(
+        `SELECT player_ids, confirmed_at
+         FROM fantasy_season_roster_locks
+         WHERE user_id = $1 AND season_key = $2`,
+        [userId, SEASON_KEY],
+    );
+    return result.rows[0] || null;
 }
 
 async function invalidatePick(client: PoolClient, userId: string): Promise<void> {
@@ -406,6 +421,7 @@ export async function listFantasyPlayers(): Promise<FantasyPlayerRecord[]> {
 export async function draftFantasyPlayer(userId: string, playerId: string): Promise<FantasyPlayerRecord> {
     return inTransaction(async (client) => {
         await lockUser(client, userId);
+        if (await getSeasonRosterLock(client, userId)) throw new Error("season_roster_locked");
         const playerResult = await client.query<PlayerRow>(
             `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
              FROM fantasy_players p
@@ -450,6 +466,7 @@ export async function draftFantasyPlayer(userId: string, playerId: string): Prom
 export async function undraftFantasyPlayer(userId: string, playerId: string): Promise<void> {
     await inTransaction(async (client) => {
         await lockUser(client, userId);
+        if (await getSeasonRosterLock(client, userId)) throw new Error("season_roster_locked");
         const result = await client.query(
             "DELETE FROM fantasy_squad_players WHERE user_id = $1 AND player_id = $2 RETURNING player_id",
             [userId, playerId],
@@ -462,6 +479,7 @@ export async function undraftFantasyPlayer(userId: string, playerId: string): Pr
 export async function clearFantasySquad(userId: string): Promise<number> {
     return inTransaction(async (client) => {
         await lockUser(client, userId);
+        if (await getSeasonRosterLock(client, userId)) throw new Error("season_roster_locked");
         const result = await client.query(
             "DELETE FROM fantasy_squad_players WHERE user_id = $1",
             [userId],
@@ -469,6 +487,90 @@ export async function clearFantasySquad(userId: string): Promise<number> {
         const deletedCount = result.rowCount ?? 0;
         await invalidatePick(client, userId);
         return deletedCount;
+    });
+}
+
+export async function replaceFantasySquad(userId: string, playerIds: string[]): Promise<void> {
+    return inTransaction(async (client) => {
+        await lockUser(client, userId);
+        if (await getSeasonRosterLock(client, userId)) throw new Error("season_roster_locked");
+        if (playerIds.length !== 15 || new Set(playerIds).size !== 15) {
+            throw new Error("invalid_squad_composition");
+        }
+
+        const result = await client.query<PlayerRow>(
+            `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
+             FROM fantasy_players p
+             LEFT JOIN fantasy_squad_players s ON s.player_id = p.id
+             WHERE p.id = ANY($1::text[])
+             ORDER BY p.id
+             FOR UPDATE OF p`,
+            [playerIds],
+        );
+        if (result.rows.length !== 15) throw new Error("player_not_found");
+        if (result.rows.some((player) => player.drafted_by && player.drafted_by !== userId)) {
+            throw new Error("player_unavailable");
+        }
+
+        const issue = validateSeasonSquad(result.rows.map(toSquadPlayer));
+        if (issue) throw new Error(issue);
+
+        await client.query("DELETE FROM fantasy_squad_players WHERE user_id = $1", [userId]);
+        try {
+            await client.query(
+                `INSERT INTO fantasy_squad_players (user_id, player_id)
+                 SELECT $1, selected.player_id
+                 FROM unnest($2::text[]) AS selected(player_id)`,
+                [userId, playerIds],
+            );
+        } catch (error) {
+            if (sqlErrorCode(error) === "23505") throw new Error("player_unavailable");
+            throw error;
+        }
+        await invalidatePick(client, userId);
+    });
+}
+
+export async function lockFantasySeasonRoster(
+    userId: string,
+): Promise<{ seasonKey: string; playerIds: string[]; confirmedAt: string }> {
+    return inTransaction(async (client) => {
+        await lockUser(client, userId);
+        const existing = await getSeasonRosterLock(client, userId);
+        if (existing) {
+            return {
+                seasonKey: SEASON_KEY,
+                playerIds: existing.player_ids,
+                confirmedAt: existing.confirmed_at instanceof Date
+                    ? existing.confirmed_at.toISOString()
+                    : new Date(existing.confirmed_at).toISOString(),
+            };
+        }
+
+        const result = await client.query<PlayerRow>(
+            `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
+             FROM fantasy_squad_players s
+             JOIN fantasy_players p ON p.id = s.player_id
+             WHERE s.user_id = $1
+             ORDER BY p.id
+             FOR UPDATE OF p`,
+            [userId],
+        );
+        const playerIds = result.rows.map((player) => player.id);
+        const issue = validateSeasonSquad(result.rows.map(toSquadPlayer));
+        if (issue) throw new Error(issue);
+
+        const inserted = await client.query<{ confirmed_at: Date | string }>(
+            `INSERT INTO fantasy_season_roster_locks (user_id, season_key, player_ids)
+             VALUES ($1, $2, $3)
+             RETURNING confirmed_at`,
+            [userId, SEASON_KEY, playerIds],
+        );
+        await invalidatePick(client, userId);
+        const confirmedAt = inserted.rows[0].confirmed_at instanceof Date
+            ? inserted.rows[0].confirmed_at.toISOString()
+            : new Date(inserted.rows[0].confirmed_at).toISOString();
+        return { seasonKey: SEASON_KEY, playerIds, confirmedAt };
     });
 }
 
@@ -531,9 +633,10 @@ export async function getFantasySquad(userId: string): Promise<{
     count: number;
     totalValue: string;
     budgetRemaining: string;
+    rosterLock: { seasonKey: string; playerIds: string[]; confirmedAt: string } | null;
     gameweekPick: FantasyGameweekPick | null;
 }> {
-    const [squadResult, pickResult] = await Promise.all([
+    const [squadResult, lockResult, pickResult] = await Promise.all([
         getPool().query<PlayerRow>(
             `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
              FROM fantasy_squad_players s
@@ -542,6 +645,15 @@ export async function getFantasySquad(userId: string): Promise<{
              ORDER BY CASE p.position WHEN 'GK' THEN 1 WHEN 'DEF' THEN 2 WHEN 'MID' THEN 3 ELSE 4 END,
                       p.price DESC, p.name`,
             [userId],
+        ),
+        getPool().query<{
+            player_ids: string[];
+            confirmed_at: Date | string;
+        }>(
+            `SELECT player_ids, confirmed_at
+             FROM fantasy_season_roster_locks
+             WHERE user_id = $1 AND season_key = $2`,
+            [userId, SEASON_KEY],
         ),
         getPool().query<{
             gameweek_key: string;
@@ -560,6 +672,14 @@ export async function getFantasySquad(userId: string): Promise<{
     ]);
     const squad = squadResult.rows.map((row) => ({ ...mapPlayer(row), playerId: row.id }));
     const totalValue = squad.reduce((total, player) => total + player.price, 0);
+    const lockRow = lockResult.rows[0];
+    const rosterLock = lockRow ? {
+        seasonKey: SEASON_KEY,
+        playerIds: lockRow.player_ids,
+        confirmedAt: lockRow.confirmed_at instanceof Date
+            ? lockRow.confirmed_at.toISOString()
+            : new Date(lockRow.confirmed_at).toISOString(),
+    } : null;
     const row = pickResult.rows[0];
     const gameweekPick = row ? {
         gameweekKey: row.gameweek_key,
@@ -576,6 +696,7 @@ export async function getFantasySquad(userId: string): Promise<{
         count: squad.length,
         totalValue: totalValue.toFixed(1),
         budgetRemaining: (SQUAD_BUDGET - totalValue).toFixed(1),
+        rosterLock,
         gameweekPick,
     };
 }
@@ -899,6 +1020,7 @@ export async function confirmFantasySquad(
 ): Promise<string> {
     return inTransaction(async (client) => {
         await lockUser(client, userId);
+        if (!await getSeasonRosterLock(client, userId)) throw new Error("season_roster_not_locked");
         const squadResult = await client.query<PlayerRow>(
             `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
              FROM fantasy_squad_players s

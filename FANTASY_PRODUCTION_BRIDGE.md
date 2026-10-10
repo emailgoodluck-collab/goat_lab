@@ -49,6 +49,10 @@ curl.exe -i -X POST https://fantasy-edge-2hlqj.web.app/api/fantasy/draft -H 'Con
 
 The player request should return the Firestore catalogue. The draft request should return `401 auth_required` because it has no Firebase bearer token.
 
+## Season squad and weekly lineup
+
+`FANTASY_SEASON_KEY` identifies the season roster lock and defaults to `2026/27`. Managers can auto-pick or replace an unlocked 15-player roster, then call `POST /api/fantasy/squad/lock` to register it. Drafting, clearing, or replacing is blocked after registration; transfers remain allowed. Weekly formation and starting-XI confirmation is a separate action and requires a locked season roster.
+
 Never commit Firebase admin JSON keys, browser profiles, or runtime secrets.
 
 ## Wallet access

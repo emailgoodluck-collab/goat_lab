@@ -27,6 +27,14 @@ CREATE TABLE IF NOT EXISTS fantasy_squad_players (
 CREATE INDEX IF NOT EXISTS fantasy_squad_user_idx
     ON fantasy_squad_players (user_id);
 
+CREATE TABLE IF NOT EXISTS fantasy_season_roster_locks (
+    user_id text NOT NULL,
+    season_key text NOT NULL,
+    player_ids text[] NOT NULL,
+    confirmed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, season_key)
+);
+
 CREATE TABLE IF NOT EXISTS fantasy_gameweek_picks (
     user_id text NOT NULL,
     gameweek_key text NOT NULL,
