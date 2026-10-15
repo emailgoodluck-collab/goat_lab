@@ -3,12 +3,13 @@ const lockLabel = document.getElementById('gameweekLockLabel');
 const signup = document.getElementById('launchSignup');
 const signupStatus = document.getElementById('signupStatus');
 const newsFeed = document.getElementById('newsFeed');
+const API_BASE = String(window.__FANTASY_API_BASE__ || '/api').replace(/\/+$/, '');
 
 let lockAt = null;
 
 async function loadSeasonStatus() {
     try {
-        const response = await fetch('/api/fantasy/season-status');
+        const response = await fetch(`${API_BASE}/fantasy/season-status`);
         const payload = await response.json();
         if (payload?.nextLockAt && !Number.isNaN(Date.parse(payload.nextLockAt))) {
             lockAt = new Date(payload.nextLockAt);
@@ -45,7 +46,7 @@ signup?.addEventListener('submit', async (event) => {
     const email = new FormData(signup).get('email');
     signupStatus.textContent = 'Requesting confirmation...';
     try {
-        const response = await fetch('/api/launch/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+        const response = await fetch(`${API_BASE}/launch/subscribe`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
         if (!response.ok) throw new Error('signup unavailable');
         signupStatus.textContent = 'Check your inbox to confirm your place.';
         signup.reset();
@@ -62,7 +63,7 @@ function articleMarkup(article) {
 
 async function loadNews() {
     try {
-        const response = await fetch('/api/news');
+        const response = await fetch(`${API_BASE}/news`);
         const payload = await response.json();
         if (!response.ok || !payload.articles?.length) throw new Error('feed unavailable');
         newsFeed.innerHTML = payload.articles.slice(0, 6).map(articleMarkup).join('');
