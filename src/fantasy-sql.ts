@@ -770,6 +770,7 @@ export async function listFantasyForumPosts(limit: number): Promise<FantasyForum
         `SELECT id, author_id, author_name, manager_rank, weekly_points, room, text,
                 reply_count, created_at, updated_at
          FROM fantasy_forum_posts
+         WHERE room = 'banter-ground'
          ORDER BY created_at DESC
          LIMIT $1`,
         [limit],

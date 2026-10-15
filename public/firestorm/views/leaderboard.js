@@ -11,9 +11,11 @@ export function renderLeaderboardRoute(core) {
                             <p class="eyebrow">Platform table</p>
                             <h2>Top 100 managers</h2>
                         </div>
-                        <span class="panel-badge">Empty board</span>
+                        <span class="panel-badge">${escapeHtml(core.state.leaderboardGameweekName || 'Gameweek')}</span>
                     </div>
-                    <div class="empty-state">No users yet. The board will populate when the first managers join.</div>
+                    ${core.state.leaderboardError
+                        ? `<div class="empty-state" role="alert">Manager standings could not be loaded: ${escapeHtml(core.state.leaderboardError)}</div>`
+                        : '<div class="empty-state">No confirmed lineups have scored for this gameweek yet.</div>'}
                 </article>
             </section>
         `;
@@ -29,8 +31,9 @@ export function renderLeaderboardRoute(core) {
                         <p class="eyebrow">Platform table</p>
                         <h2>Top 100 managers</h2>
                     </div>
-                    <span class="panel-badge">Global board</span>
+                    <span class="panel-badge">${escapeHtml(core.state.leaderboardGameweekName || 'Gameweek')}</span>
                 </div>
+                <p class="panel-caption">Score is the confirmed starting XI from official FPL gameweek points, with the captain counted twice. Bench substitutions are not included.</p>
 
                 <div class="table-board">
                     ${leaders.map((user, index) => `

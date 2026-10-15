@@ -1,92 +1,157 @@
-export const MIN_WITHDRAWAL_MINOR_UNITS = 500;
+export type LedgerType = "USER_VAULT" | "PLATFORM_REVENUE";
 
-export type WalletBalances = {
+export interface EarningsLedger {
     availableEarningsMinor: number;
     lockedEarningsMinor: number;
     escrowedWagersMinor: number;
     pendingWithdrawalMinor: number;
     paidOutMinor: number;
-};
-
-export const EMPTY_WALLET_BALANCES: WalletBalances = {
-    availableEarningsMinor: 0,
-    lockedEarningsMinor: 0,
-    escrowedWagersMinor: 0,
-    pendingWithdrawalMinor: 0,
-    paidOutMinor: 0,
-};
-
-export function assertMinorUnits(value: number, fieldName: string): void {
-    if (!Number.isSafeInteger(value) || value < 0) {
-        throw new Error(`${fieldName} must be a non-negative integer minor-unit amount`);
-    }
+    currency: string;
+    currencyExponent: number;
 }
 
-export function normalizeWalletBalances(data: Record<string, unknown>): WalletBalances {
-    const balances: WalletBalances = {
-        availableEarningsMinor: Number(data.availableEarningsMinor ?? 0),
-        lockedEarningsMinor: Number(data.lockedEarningsMinor ?? 0),
-        escrowedWagersMinor: Number(data.escrowedWagersMinor ?? 0),
-        pendingWithdrawalMinor: Number(data.pendingWithdrawalMinor ?? 0),
-        paidOutMinor: Number(data.paidOutMinor ?? 0),
+export interface LedgerEntry {
+    ledger_type: LedgerType;
+    accountId: string;
+    referenceId: string;
+    amountMinor: number;
+    currency: string;
+    currencyExponent: number;
+    createdAt: string;
+}
+
+export const MIN_WITHDRAWAL_MINOR_UNITS = 300;
+const CONTEST_POOL_SHARES = [
+    { key: "firstPlaceMinor", basisPoints: 5_000 },
+    { key: "secondPlaceMinor", basisPoints: 3_000 },
+    { key: "thirdPlaceMinor", basisPoints: 1_500 },
+    { key: "enterpriseShareMinor", basisPoints: 500 },
+] as const;
+
+export interface ContestPoolAllocation {
+    grossPoolMinor: number;
+    firstPlaceMinor: number;
+    secondPlaceMinor: number;
+    thirdPlaceMinor: number;
+    enterpriseShareMinor: number;
+}
+
+export function allocateContestGrossPool(grossPoolMinor: number): ContestPoolAllocation {
+    if (!Number.isSafeInteger(grossPoolMinor) || grossPoolMinor <= 0) {
+        throw new Error("invalid_contest_pool");
+    }
+
+    const denominator = 10_000n;
+    const pool = BigInt(grossPoolMinor);
+    const shares = CONTEST_POOL_SHARES.map(({ key, basisPoints }, order) => {
+        const numerator = pool * BigInt(basisPoints);
+        return {
+            key,
+            order,
+            amount: numerator / denominator,
+            remainder: numerator % denominator,
+        };
+    });
+
+    const allocated = shares.reduce((sum, share) => sum + share.amount, 0n);
+    const remainderUnits = Number(pool - allocated);
+    [...shares]
+        .sort((left, right) => {
+            if (left.remainder !== right.remainder) {
+                return left.remainder > right.remainder ? -1 : 1;
+            }
+            return left.order - right.order;
+        })
+        .slice(0, remainderUnits)
+        .forEach((share) => {
+            share.amount += 1n;
+        });
+
+    return {
+        grossPoolMinor,
+        firstPlaceMinor: Number(shares[0].amount),
+        secondPlaceMinor: Number(shares[1].amount),
+        thirdPlaceMinor: Number(shares[2].amount),
+        enterpriseShareMinor: Number(shares[3].amount),
     };
-
-    for (const [fieldName, value] of Object.entries(balances)) {
-        assertMinorUnits(value, fieldName);
-    }
-
-    return balances;
 }
 
-export function reserveWithdrawal(
-    data: Record<string, unknown>,
-    amountMinor: number,
-): WalletBalances {
-    assertMinorUnits(amountMinor, "amountMinor");
-    if (amountMinor < MIN_WITHDRAWAL_MINOR_UNITS) {
-        throw new Error("withdrawal_minimum_not_met");
+function validateLedger(ledger: EarningsLedger): void {
+    if (!/^[A-Z]{3}$/.test(ledger.currency)) {
+        throw new Error("invalid_currency");
     }
+    if (!Number.isInteger(ledger.currencyExponent) || ledger.currencyExponent < 0 || ledger.currencyExponent > 6) {
+        throw new Error("invalid_currency_exponent");
+    }
+    for (const field of [
+        "availableEarningsMinor",
+        "lockedEarningsMinor",
+        "escrowedWagersMinor",
+        "pendingWithdrawalMinor",
+        "paidOutMinor",
+    ] as const) {
+        const amount = ledger[field];
+        if (!Number.isSafeInteger(amount) || amount < 0) {
+            throw new Error(`invalid_${field}`);
+        }
+    }
+}
 
-    const balances = normalizeWalletBalances(data);
-    if (balances.availableEarningsMinor < amountMinor) {
+function validateAmount(amountMinor: number): void {
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+        throw new Error("invalid_amount");
+    }
+}
+
+function addMinorUnits(left: number, right: number): number {
+    const sum = left + right;
+    if (!Number.isSafeInteger(sum)) {
+        throw new Error("ledger_amount_overflow");
+    }
+    return sum;
+}
+
+export function reserveWithdrawal(ledger: EarningsLedger, amountMinor: number): EarningsLedger {
+    validateLedger(ledger);
+    validateAmount(amountMinor);
+    if (amountMinor < MIN_WITHDRAWAL_MINOR_UNITS) {
+        throw new Error("below_minimum_withdrawal");
+    }
+    if (ledger.availableEarningsMinor < amountMinor) {
         throw new Error("insufficient_available_earnings");
     }
 
     return {
-        ...balances,
-        availableEarningsMinor: balances.availableEarningsMinor - amountMinor,
-        pendingWithdrawalMinor: balances.pendingWithdrawalMinor + amountMinor,
+        ...ledger,
+        availableEarningsMinor: ledger.availableEarningsMinor - amountMinor,
+        pendingWithdrawalMinor: addMinorUnits(ledger.pendingWithdrawalMinor, amountMinor),
     };
 }
 
-export function releaseWithdrawal(
-    data: Record<string, unknown>,
-    amountMinor: number,
-): WalletBalances {
-    const balances = normalizeWalletBalances(data);
-    if (balances.pendingWithdrawalMinor < amountMinor) {
-        throw new Error("pending_withdrawal_balance_mismatch");
+export function releaseWithdrawal(ledger: EarningsLedger, amountMinor: number): EarningsLedger {
+    validateLedger(ledger);
+    validateAmount(amountMinor);
+    if (ledger.pendingWithdrawalMinor < amountMinor) {
+        throw new Error("insufficient_pending_withdrawal");
     }
 
     return {
-        ...balances,
-        availableEarningsMinor: balances.availableEarningsMinor + amountMinor,
-        pendingWithdrawalMinor: balances.pendingWithdrawalMinor - amountMinor,
+        ...ledger,
+        availableEarningsMinor: addMinorUnits(ledger.availableEarningsMinor, amountMinor),
+        pendingWithdrawalMinor: ledger.pendingWithdrawalMinor - amountMinor,
     };
 }
 
-export function completeWithdrawal(
-    data: Record<string, unknown>,
-    amountMinor: number,
-): WalletBalances {
-    const balances = normalizeWalletBalances(data);
-    if (balances.pendingWithdrawalMinor < amountMinor) {
-        throw new Error("pending_withdrawal_balance_mismatch");
+export function completeWithdrawal(ledger: EarningsLedger, amountMinor: number): EarningsLedger {
+    validateLedger(ledger);
+    validateAmount(amountMinor);
+    if (ledger.pendingWithdrawalMinor < amountMinor) {
+        throw new Error("insufficient_pending_withdrawal");
     }
 
     return {
-        ...balances,
-        pendingWithdrawalMinor: balances.pendingWithdrawalMinor - amountMinor,
-        paidOutMinor: balances.paidOutMinor + amountMinor,
+        ...ledger,
+        pendingWithdrawalMinor: ledger.pendingWithdrawalMinor - amountMinor,
+        paidOutMinor: addMinorUnits(ledger.paidOutMinor, amountMinor),
     };
 }

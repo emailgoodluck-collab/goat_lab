@@ -9,7 +9,7 @@ export function renderArcadeRoute(core) {
             <article class="route-panel route-panel--wide">
                 <div class="route-panel__head">
                     <div>
-                        <p class="eyebrow">Gamified box</p>
+                        <p class="eyebrow">Quick challenge</p>
                         <h2>The Arcade</h2>
                     </div>
                     <span class="panel-badge">Round ${round}</span>
@@ -52,7 +52,7 @@ export function renderArcadeRoute(core) {
                         </div>
                     </div>
                     <div class="empty-state">
-                        Answer all prompts to boost the local streak, then reset whenever you want a clean run.
+                        Answer prompts, build your streak, and improve your score.
                     </div>
                     <button type="button" class="action-btn action-btn--ghost" data-action="reset-arcade">Reset arcade</button>
                 </article>

@@ -2,8 +2,7 @@ import express, { Request, Response, NextFunction } from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { getFirebaseAdminAuth } from "./firebase-admin.js";
-import { FirestoreWalletReadError, readFirestoreWallet } from "./firebase-firestore-rest.js";
+import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
     calculateChallengeLineupPoints,
     getChallengeGameweek,
@@ -70,7 +69,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     }
 
     res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Constructor-Token");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
     if (req.method === "OPTIONS") {
         return res.status(204).end();
     }
@@ -126,9 +125,16 @@ const replaceSquadSchema = z.object({
     playerIds: z.array(fantasyPlayerIdSchema).length(15).refine((ids) => new Set(ids).size === ids.length),
 });
 const forumPostSchema = z.object({
-    room: z.string().trim().min(1).max(64).regex(/^[a-z0-9-]+$/i),
+    room: z.literal("banter-ground"),
     text: z.string().trim().min(1).max(500),
 });
+const fantasyProfileSchema = z.object({
+    displayName: z.string().trim().min(1).max(48),
+    bio: z.string().trim().max(180),
+    payoutAddress: z.string().trim().max(42).regex(/^(?:|0x[a-fA-F0-9]{40})$/)
+        .refine((address) => !address || !/^0x0{40}$/i.test(address)),
+    payoutNetwork: z.enum(["", "bnb-smart-chain-bep20-usdt"]),
+}).refine((profile) => !profile.payoutAddress || profile.payoutNetwork === "bnb-smart-chain-bep20-usdt");
 const forumReplySchema = z.object({
     text: z.string().trim().min(1).max(500),
     replyToId: z.string().trim().min(1).max(128).optional(),
@@ -746,31 +752,120 @@ app.post('/api/fantasy/squad/confirm', async (req: Request, res: Response) => {
 app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
-
-    const idToken = req.header("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-    if (!idToken) {
-        return res.status(401).json({ success: false, error: "auth_required" });
-    }
+    res.setHeader('Cache-Control', 'private, no-store');
 
     try {
-        const wallet = await readFirestoreWallet(userId, idToken);
-        if (!wallet) {
+        const walletRef = getFirestoreDb()
+            .collection('users')
+            .doc(userId)
+            .collection('wallets')
+            .doc('primary');
+        const walletSnapshot = await walletRef.get();
+        if (!walletSnapshot.exists) {
             return res.status(200).json({ success: true, exists: false, wallet: null });
         }
+
+        const storedWallet = walletSnapshot.data() || {};
+        const walletFields = [
+            'coins',
+            'pendingRevenue',
+            'claimedRevenue',
+            'availableEarningsMinor',
+            'lockedEarningsMinor',
+            'escrowedWagersMinor',
+            'pendingWithdrawalMinor',
+            'paidOutMinor',
+            'currency',
+            'currencyExponent',
+            'updatedAt',
+        ];
+        const wallet = Object.fromEntries(
+            walletFields
+                .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
+                .map((field) => [field, storedWallet[field]]),
+        );
 
         return res.status(200).json({ success: true, exists: true, wallet });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
-        if (err instanceof FirestoreWalletReadError) {
-            const status = err.status === 401 ? 401 : err.status === 403 ? 403 : 503;
-            const error = status === 401
-                ? "invalid_auth_token"
-                : status === 403
-                    ? "wallet_access_denied"
-                    : "firestore_unavailable";
-            return res.status(status).json({ success: false, error });
-        }
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
+    }
+});
+
+app.get('/api/fantasy/me/profile', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const profileSnapshot = await getFirestoreDb().collection('users').doc(userId).get();
+        const profile = profileSnapshot.data() || {};
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        return res.status(200).json({
+            success: true,
+            profile: {
+                displayName: typeof profile.displayName === 'string'
+                    ? profile.displayName
+                    : typeof claims?.name === 'string' && claims.name.trim()
+                        ? claims.name.trim().slice(0, 48)
+                        : 'New manager',
+                bio: typeof profile.bio === 'string' ? profile.bio : '',
+                payoutAddress: typeof profile.payoutAddress === 'string' ? profile.payoutAddress : '',
+                payoutNetwork: profile.payoutNetwork === 'bnb-smart-chain-bep20-usdt'
+                    ? profile.payoutNetwork
+                    : '',
+            },
+        });
+    } catch (err) {
+        console.error('/api/fantasy/me/profile GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to fetch profile');
+    }
+});
+
+app.put('/api/fantasy/me/profile', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const parsed = fantasyProfileSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_fantasy_profile' });
+    }
+
+    try {
+        res.setHeader('Cache-Control', 'private, no-store');
+        await getFirestoreDb().collection('users').doc(userId).set({
+            displayName: parsed.data.displayName,
+            bio: parsed.data.bio,
+            payoutAddress: parsed.data.payoutAddress,
+            payoutNetwork: parsed.data.payoutNetwork,
+            updatedAt: new Date().toISOString(),
+        }, { merge: true });
+        await upsertFantasyUserProfile(userId, parsed.data.displayName);
+        return res.status(200).json({ success: true, profile: parsed.data });
+    } catch (err) {
+        console.error('/api/fantasy/me/profile PUT error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to save profile');
+    }
+});
+
+app.get('/api/fantasy/managers', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const { users: authUsers } = await getFirebaseAdminAuth().listUsers(1000);
+        const profileNames = await getFantasyUserDisplayNames(authUsers.map((manager) => manager.uid));
+        const managers = authUsers
+            .map((manager) => ({
+                id: manager.uid,
+                displayName: profileNames.get(manager.uid) || manager.displayName || 'New manager',
+            }))
+            .sort((left, right) => left.displayName.localeCompare(right.displayName));
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({ success: true, managers });
+    } catch (err) {
+        console.error('/api/fantasy/managers GET error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to load managers');
     }
 });
 
@@ -782,8 +877,14 @@ app.get('/api/fantasy/leaderboard', async (req: Request, res: Response) => {
         const leaderboard = await getFantasyLeaderboard();
         const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
         const authenticatedName = typeof claims?.name === 'string' ? claims.name.trim().slice(0, 64) : '';
-        if (authenticatedName) await upsertFantasyUserProfile(userId, authenticatedName);
-        const namesById = await getFantasyUserDisplayNames(leaderboard.rankings.map((manager) => manager.userId));
+        const existingNames = await getFantasyUserDisplayNames([userId]);
+        if (!existingNames.has(userId) && authenticatedName) {
+            await upsertFantasyUserProfile(userId, authenticatedName);
+        }
+        const namesById = await getFantasyUserDisplayNames([
+            userId,
+            ...leaderboard.rankings.map((manager) => manager.userId),
+        ]);
         const rankings = leaderboard.rankings.map((manager) => {
             return {
                 ...manager,
@@ -842,6 +943,7 @@ app.get('/api/fantasy/history/:gameweek/scores', async (req: Request, res: Respo
 app.get('/api/forum/posts', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
+    res.setHeader('Cache-Control', 'private, no-store');
 
     const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
@@ -868,10 +970,14 @@ app.post('/api/forum/posts', async (req: Request, res: Response) => {
 
     try {
         const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
-        const authorName = typeof claims?.name === 'string' && claims.name.trim()
+        const savedNames = await getFantasyUserDisplayNames([userId]);
+        const claimedName = typeof claims?.name === 'string' && claims.name.trim()
             ? claims.name.trim().slice(0, 64)
             : 'Manager';
-        if (typeof claims?.name === 'string') await upsertFantasyUserProfile(userId, authorName);
+        const authorName = savedNames.get(userId) || claimedName;
+        if (!savedNames.has(userId) && typeof claims?.name === 'string') {
+            await upsertFantasyUserProfile(userId, authorName);
+        }
         const post = await createFantasyForumPost({
             authorId: userId,
             authorName,

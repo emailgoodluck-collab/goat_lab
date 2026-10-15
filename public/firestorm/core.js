@@ -1,11 +1,21 @@
-import { getFantasyIdToken, getFantasyUser } from './auth.js';
+import { getFantasyIdToken, getFantasyUser } from './auth.js?v=20261014-auth-session-race-2';
+import { buildAutoPick, normalizeStartingIds, toggleStartingId } from './lineup-selection.js?v=20261009-roster-lock-1';
+import { fetchWithTransientRetry } from './api-fetch.js?v=20261009-api-warmup-1';
+import { clearAccountSquadState } from './account-squad-state.js?v=20261013-account-roster-1';
+import {
+    currentSeasonKey,
+    normalizeGame as normalizeGameState,
+    restoreGuestSquad as restoreGuestSquadState,
+} from './guest-squad-state.js?v=20261014-guest-draft-3';
 
 const API_BASE = String(window.__FANTASY_API_BASE__ || '/api').replace(/\/+$/, '');
 const POSITION_ORDER = { GK: 1, DEF: 2, MID: 3, FW: 4 };
+const SQUAD_POSITION_LIMITS = { GK: 2, DEF: 5, MID: 5, FW: 3 };
 
 const LS_KEYS = {
     guestId: 'firestorm.guestId',
     selectedIds: 'firestorm.selectedIds',
+    startingIds: 'firestorm.startingIds',
     chat: 'firestorm.chat',
     arcade: 'firestorm.arcade',
     account: 'firestorm.account',
@@ -16,6 +26,7 @@ const LS_KEYS = {
     forumRoom: 'firestorm.forumRoom',
     filter: 'firestorm.filter',
     query: 'firestorm.query',
+    guestSquad: 'firestorm.guestSquad.v1',
 };
 
 const DEFAULT_ARCADE = {
@@ -26,47 +37,27 @@ const DEFAULT_ARCADE = {
 };
 
 const DEFAULT_ACCOUNT = {
-    displayName: 'Guest agent',
+    displayName: 'New manager',
     bio: '',
-    kycStatus: 'not_started',
+    payoutAddress: '',
+    payoutNetwork: '',
     trustScore: 28,
     xp: 0,
     level: 1,
-    accountLock: 'browser-bound',
-    walletAddress: '',
+    accountLock: 'account-bound',
     createdAt: new Date().toISOString(),
     lastActiveAt: new Date().toISOString(),
 };
 
 const DEFAULT_WALLET = {
-    coins: 75,
-    pendingRevenue: 18,
-    claimedRevenue: 0,
-    withdrawable: 0,
+    availableYieldUnits: 0,
+    pendingYieldUnits: 0,
+    claimedYieldUnits: 0,
     skipMode: true,
-    lastTickAt: new Date().toISOString(),
 };
 
 const DEFAULT_GAME = { formation: '3-4-3', captainId: null, freeTransfers: 1, transferHits: 0 };
 const SQUAD_BUDGET = 200;
-
-const LOCAL_PLAYER_SEED = [
-    { id: 'keeper-01', name: 'Arin Vale', team: 'Northgate', position: 'GK', price: 5.5, form: 6.4, pointsPerGame: 5.8, saves: 118, cleanSheets: 14, minutes: 3150, selectedByPercent: 42, stamina: 88 },
-    { id: 'def-01', name: 'Kade Morano', team: 'Northgate', position: 'DEF', price: 6.2, form: 6.9, pointsPerGame: 5.1, goals: 3, assists: 6, tackles: 92, interceptions: 78, minutes: 3280, selectedByPercent: 64, stamina: 91 },
-    { id: 'def-02', name: 'Jalen Rook', team: 'Harbor', position: 'DEF', price: 5.8, form: 6.5, pointsPerGame: 4.7, assists: 4, tackles: 88, interceptions: 81, minutes: 3010, selectedByPercent: 51, stamina: 87 },
-    { id: 'def-03', name: 'Milo Soren', team: 'Atlas', position: 'DEF', price: 6.0, form: 7.1, pointsPerGame: 5.4, goals: 2, assists: 5, tackles: 95, interceptions: 69, minutes: 3235, selectedByPercent: 68, stamina: 90 },
-    { id: 'def-04', name: 'Tariq Lane', team: 'Ember', position: 'DEF', price: 5.6, form: 6.1, pointsPerGame: 4.4, assists: 3, tackles: 84, interceptions: 75, minutes: 2890, selectedByPercent: 38, stamina: 84 },
-    { id: 'mid-01', name: 'Ezra Quill', team: 'Harbor', position: 'MID', price: 8.9, form: 7.8, pointsPerGame: 7.3, goals: 7, assists: 11, chancesCreated: 58, minutes: 3120, selectedByPercent: 73, stamina: 86 },
-    { id: 'mid-02', name: 'Santi Valez', team: 'Atlas', position: 'MID', price: 9.4, form: 8.2, pointsPerGame: 8.0, goals: 10, assists: 9, chancesCreated: 62, minutes: 3075, selectedByPercent: 81, stamina: 89 },
-    { id: 'mid-03', name: 'Luka Ferrin', team: 'Northgate', position: 'MID', price: 7.7, form: 7.0, pointsPerGame: 6.6, goals: 5, assists: 8, chancesCreated: 54, minutes: 2988, selectedByPercent: 57, stamina: 85 },
-    { id: 'mid-04', name: 'Imani Cross', team: 'Solace', position: 'MID', price: 8.1, form: 7.4, pointsPerGame: 7.1, goals: 6, assists: 10, chancesCreated: 56, minutes: 3045, selectedByPercent: 67, stamina: 88 },
-    { id: 'fw-01', name: 'Theo Rian', team: 'Ember', position: 'FW', price: 11.2, form: 8.8, pointsPerGame: 8.7, goals: 18, assists: 5, shotsOnTarget: 71, minutes: 2895, selectedByPercent: 88, stamina: 83 },
-    { id: 'fw-02', name: 'Zane Ochoa', team: 'Harbor', position: 'FW', price: 10.8, form: 8.4, pointsPerGame: 8.1, goals: 16, assists: 6, shotsOnTarget: 66, minutes: 2912, selectedByPercent: 84, stamina: 82 },
-    { id: 'fw-03', name: 'Noa Mercer', team: 'Atlas', position: 'FW', price: 9.9, form: 7.6, pointsPerGame: 7.4, goals: 13, assists: 7, shotsOnTarget: 61, minutes: 2760, selectedByPercent: 71, stamina: 80 },
-    { id: 'keeper-02', name: 'Rhea Knox', team: 'Solace', position: 'GK', price: 4.7, form: 5.9, pointsPerGame: 4.8, saves: 94, cleanSheets: 9, minutes: 2890, selectedByPercent: 29, stamina: 86 },
-    { id: 'def-05', name: 'Owen Finch', team: 'Harbor', position: 'DEF', price: 4.9, form: 6.2, pointsPerGame: 4.9, assists: 5, tackles: 79, interceptions: 65, minutes: 2960, selectedByPercent: 46, stamina: 88 },
-    { id: 'mid-05', name: 'Nia Calder', team: 'Ember', position: 'MID', price: 6.8, form: 6.7, pointsPerGame: 6.1, goals: 4, assists: 7, chancesCreated: 49, minutes: 2870, selectedByPercent: 48, stamina: 87 },
-];
 
 const ARCADE_QUESTIONS = [
     {
@@ -101,7 +92,8 @@ const ARCADE_QUESTIONS = [
 export function createFirestormCore() {
     const state = {
         players: [],
-        selectedIds: new Set(loadJson(LS_KEYS.selectedIds, [])),
+        selectedIds: new Set(),
+        startingIds: [],
         activePlayerId: localStorage.getItem(LS_KEYS.activePlayer) || null,
         guestId: ensureGuestId(),
         loading: false,
@@ -110,18 +102,48 @@ export function createFirestormCore() {
         query: localStorage.getItem(LS_KEYS.query) || '',
         chat: migrateChatRooms(loadJson(LS_KEYS.chat, [])),
         forumRoom: normalizeForumRoom(localStorage.getItem(LS_KEYS.forumRoom) || 'banter-ground'),
+        forumError: '',
+        forumLoading: false,
+        forumReplies: {},
+        forumReplyLoadingIds: new Set(),
+        forumExpandedPostIds: new Set(),
+        communityLeaderboard: [],
+        communityManagers: [],
+        communityManagersError: '',
+        leaderboardGameweekName: '',
+        leaderboardError: '',
+        archiveGameweeks: [],
+        archiveSelectedGameweek: null,
+        archiveScores: [],
+        archiveError: '',
+        archiveLoading: false,
+        challengeRequests: { incoming: [], outgoing: [] },
+        challengeError: '',
+        walletError: '',
+        walletExists: false,
+        profileError: '',
+        profileSaving: false,
+        profileSaved: false,
+        currentUserId: null,
         arcade: normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE)),
         account: normalizeAccount(loadJson(LS_KEYS.account, DEFAULT_ACCOUNT)),
         wallet: normalizeWallet(loadJson(LS_KEYS.wallet, DEFAULT_WALLET)),
-        walletStatus: 'loading',
-        walletExists: null,
-        walletError: '',
-        game: normalizeGame(loadJson(LS_KEYS.game, DEFAULT_GAME)),
+        game: normalizeGameState(DEFAULT_GAME),
+        authenticated: false,
+        gameweekPick: null,
+        rosterLock: null,
+        rosterLockSaving: false,
+        autoPicking: false,
+        autoPickUsed: false,
+        rosterActionError: '',
+        lineupSaving: false,
+        lineupSelectionError: '',
         transferOutId: null,
         communityUserId: null,
     };
 
     const listeners = new Set();
+    let refreshGeneration = 0;
 
     function emit() {
         listeners.forEach((listener) => listener(state));
@@ -133,19 +155,169 @@ export function createFirestormCore() {
     }
 
     async function refresh() {
+        const generation = ++refreshGeneration;
+        const isCurrentRefresh = () => generation === refreshGeneration;
         state.loading = true;
         state.error = null;
-        state.players = await loadRosterFromServer();
-        await loadAuthenticatedSquad(state);
-        await refreshWallet();
-        tickRevenue();
-        touchAccount();
-        if (!state.activePlayerId && state.players.length > 0) {
-            state.activePlayerId = state.players[0].id;
-        }
-        state.loading = false;
-        appendSystem(`Loaded ${state.players.length} EPL player records from Firestore.`);
         emit();
+        try {
+            const user = await getFantasyUser();
+            if (!isCurrentRefresh()) return;
+            state.authenticated = Boolean(user);
+            state.currentUserId = user?.uid || null;
+            if (!user) clearAccountSquadState(state);
+            emit();
+            await loadAuthenticatedWallet(state, isCurrentRefresh);
+            if (!isCurrentRefresh()) return;
+            if (user) await loadAuthenticatedProfile(state, isCurrentRefresh);
+            if (!isCurrentRefresh()) return;
+            const players = await loadRosterFromServer();
+            if (!isCurrentRefresh()) return;
+            state.players = players;
+            await loadAuthenticatedSquad(state, isCurrentRefresh);
+            if (!isCurrentRefresh()) return;
+            syncStartingIds();
+            touchAccount();
+            if (!state.activePlayerId && state.players.length > 0) {
+                state.activePlayerId = state.players[0].id;
+            }
+
+            appendSystem(`Loaded ${state.players.length} SQL-backed player records for the ${user ? 'authenticated' : 'local'} board.`);
+        } catch (error) {
+            if (!isCurrentRefresh()) return;
+            state.players = [];
+            state.error = error instanceof Error ? error.message : String(error);
+            console.error('Fantasy SQL registry refresh failed:', error);
+            appendSystem(`Fantasy registry unavailable: ${state.error}`);
+        } finally {
+            if (isCurrentRefresh()) {
+                state.loading = false;
+                emit();
+            }
+        }
+    }
+
+    function clearAccountSquad() {
+        clearAccountSquadState(state);
+        state.authenticated = false;
+        emit();
+    }
+
+    async function refreshForum(includeManagers = true) {
+        if (state.forumLoading) return;
+        state.forumError = '';
+        state.forumLoading = true;
+        emit();
+        try {
+            state.currentUserId = (await getFantasyUser())?.uid || null;
+            const response = await authenticatedRequest('/forum/posts?limit=100');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `forum_${response.status}`);
+            state.chat = Array.isArray(payload.posts) ? payload.posts : [];
+        } catch (error) {
+            state.forumError = error instanceof Error ? error.message : String(error);
+        }
+        if (includeManagers) {
+            try {
+                const response = await authenticatedRequest('/fantasy/managers');
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.error || `fantasy_managers_${response.status}`);
+                state.communityManagers = Array.isArray(payload.managers) ? payload.managers : [];
+                state.communityManagersError = '';
+            } catch (error) {
+                state.communityManagersError = error instanceof Error ? error.message : String(error);
+            }
+        }
+        state.forumLoading = false;
+        emit();
+    }
+
+    async function refreshLeaderboard() {
+        state.leaderboardError = '';
+        try {
+            const response = await authenticatedRequest('/fantasy/leaderboard');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `leaderboard_${response.status}`);
+            state.communityLeaderboard = Array.isArray(payload.rankings) ? payload.rankings : [];
+            state.leaderboardGameweekName = String(payload.gameweekName || '');
+        } catch (error) {
+            state.leaderboardError = error instanceof Error ? error.message : String(error);
+        }
+        emit();
+    }
+
+    async function refreshHistory(gameweek = null) {
+        state.archiveLoading = true;
+        state.archiveError = '';
+        emit();
+        try {
+            const response = await authenticatedRequest('/fantasy/history');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `fantasy_history_${response.status}`);
+            state.archiveGameweeks = Array.isArray(payload.gameweeks) ? payload.gameweeks : [];
+            const requestedGameweek = Number(gameweek);
+            const selected = state.archiveGameweeks.find((item) => item.gameweek === requestedGameweek)
+                || state.archiveGameweeks[0]
+                || null;
+            state.archiveSelectedGameweek = selected?.gameweek ?? null;
+            if (selected) {
+                const scoresResponse = await authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`);
+                const scoresPayload = await scoresResponse.json().catch(() => ({}));
+                if (!scoresResponse.ok) throw new Error(scoresPayload.error || `fantasy_history_${scoresResponse.status}`);
+                state.archiveScores = Array.isArray(scoresPayload.scores) ? scoresPayload.scores : [];
+            } else {
+                state.archiveScores = [];
+            }
+        } catch (error) {
+            state.archiveError = error instanceof Error ? error.message : String(error);
+        } finally {
+            state.archiveLoading = false;
+            emit();
+        }
+    }
+
+    async function selectHistoryGameweek(gameweek) {
+        const selected = state.archiveGameweeks.find((item) => item.gameweek === Number(gameweek));
+        if (!selected || state.archiveLoading) return;
+        state.archiveSelectedGameweek = selected.gameweek;
+        state.archiveScores = [];
+        state.archiveError = '';
+        state.archiveLoading = true;
+        emit();
+        try {
+            const response = await authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`);
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `fantasy_history_${response.status}`);
+            state.archiveScores = Array.isArray(payload.scores) ? payload.scores : [];
+        } catch (error) {
+            state.archiveError = error instanceof Error ? error.message : String(error);
+        } finally {
+            state.archiveLoading = false;
+            emit();
+        }
+    }
+
+    async function loadForumReplies(postId) {
+        if (state.forumExpandedPostIds.has(postId)) {
+            state.forumExpandedPostIds.delete(postId);
+            emit();
+            return;
+        }
+
+        state.forumExpandedPostIds.add(postId);
+        state.forumReplyLoadingIds.add(postId);
+        emit();
+        try {
+            const response = await authenticatedRequest(`/forum/posts/${encodeURIComponent(postId)}/replies`);
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `forum_replies_${response.status}`);
+            state.forumReplies[postId] = Array.isArray(payload.replies) ? payload.replies : [];
+        } catch (error) {
+            state.forumError = error instanceof Error ? error.message : String(error);
+        } finally {
+            state.forumReplyLoadingIds.delete(postId);
+            emit();
+        }
     }
 
     function getActivePlayer() {
@@ -159,6 +331,11 @@ export function createFirestormCore() {
         return Array.from(state.selectedIds)
             .map((id) => state.players.find((player) => player.id === id))
             .filter(Boolean);
+    }
+
+    function syncStartingIds(startingIds = state.startingIds) {
+        state.startingIds = normalizeStartingIds(getSelectedPlayers(), state.game.formation, startingIds);
+        saveStartingIds();
     }
 
     function getFilteredPlayers() {
@@ -176,89 +353,16 @@ export function createFirestormCore() {
         return SQUAD_BUDGET - spent;
     }
 
-    function getWalletBalance() {
-        return state.walletStatus === 'demo' || state.walletStatus === 'ready'
-            ? Number(state.wallet.coins ?? 0)
-            : 0;
+    function getAvailableYieldUnits() {
+        return Number(state.wallet.availableYieldUnits ?? 0);
     }
 
-    function getWalletStatusLabel() {
-        if (state.walletStatus === 'loading') return 'Loading your wallet…';
-        if (state.walletStatus === 'unavailable') return state.walletError || 'Wallet could not load';
-        if (state.walletStatus === 'ready' && state.walletExists === false) return 'No wallet account yet';
-        if (state.walletStatus === 'ready') return 'Live wallet';
-        return 'Demo only — no real funds';
+    function getPendingYieldUnits() {
+        return Number(state.wallet.pendingYieldUnits ?? 0);
     }
 
-    function formatWalletAmount(amountMinor) {
-        const exponent = Number(state.wallet.currencyExponent ?? 2);
-        const currency = String(state.wallet.currency || 'USD').toUpperCase();
-        const amount = Number(amountMinor ?? 0);
-        if (!Number.isInteger(exponent)
-            || exponent < 0
-            || exponent > 4
-            || !/^[A-Z]{3}$/.test(currency)
-            || !Number.isSafeInteger(amount)) {
-            return 'Unavailable';
-        }
-        try {
-            return new Intl.NumberFormat(undefined, {
-                style: 'currency',
-                currency,
-                minimumFractionDigits: exponent,
-                maximumFractionDigits: exponent,
-            }).format(amount / (10 ** exponent));
-        } catch (error) {
-            console.error('Wallet currency formatting failed:', error);
-            return 'Unavailable';
-        }
-    }
-
-    function getAvailableEarningsFormatted() {
-        if (state.walletStatus === 'demo') return formatDollars(getWalletBalance());
-        if (state.walletStatus === 'ready') return formatWalletAmount(state.wallet.availableEarningsMinor);
-        return '—';
-    }
-
-    function getPendingWithdrawalFormatted() {
-        if (state.walletStatus === 'demo') return formatDollars(getPendingRevenue());
-        if (state.walletStatus === 'ready') return formatWalletAmount(state.wallet.pendingWithdrawalMinor);
-        return '—';
-    }
-
-    function getWalletDetailAmounts() {
-        return {
-            locked: formatWalletAmount(state.wallet.lockedEarningsMinor),
-            escrowed: formatWalletAmount(state.wallet.escrowedWagersMinor),
-            paidOut: formatWalletAmount(state.wallet.paidOutMinor),
-        };
-    }
-
-    function getPendingRevenue() {
-        return state.walletStatus === 'demo' || state.walletStatus === 'ready'
-            ? Number(state.wallet.pendingRevenue ?? 0)
-            : 0;
-    }
-
-    function getClaimedRevenue() {
-        return Number(state.wallet.claimedRevenue ?? 0);
-    }
-
-    function coinsToDollars(coins) {
-        return Number(coins ?? 0) / 100;
-    }
-
-    function formatDollars(coins) {
-        return `$${coinsToDollars(coins).toFixed(2)}`;
-    }
-
-    function getWithdrawableBalance() {
-        if (state.walletStatus !== 'demo') return 0;
-        if (state.account.kycStatus !== 'verified') {
-            return 0;
-        }
-
-        return Math.max(0, Math.floor((getWalletBalance() + getPendingRevenue()) * 0.4));
+    function getClaimedYieldUnits() {
+        return Number(state.wallet.claimedYieldUnits ?? 0);
     }
 
     function getAverageOvr() {
@@ -276,24 +380,15 @@ export function createFirestormCore() {
         return ['Novice', 'Scout', 'Contender', 'Challenger', 'Vanguard', 'Strategist', 'Elite', 'Legend', 'Mythic', 'Apex'][stars - 1];
     }
 
-    function getKycSummary() {
-        const labels = {
-            not_started: 'Verification not started',
-            pending: 'KYC pending',
-            verified: 'KYC verified',
-            rejected: 'Verification rejected',
-        };
-        return labels[state.account.kycStatus] || labels.not_started;
-    }
-
     async function togglePlayer(playerId) {
+        if (state.autoPicking || state.rosterLockSaving) return;
         const player = state.players.find((candidate) => candidate.id === playerId);
         if (!player) return;
 
         const selected = state.selectedIds.has(playerId);
         const locked = Boolean(player.draftedBy) && player.draftedBy !== state.guestId && !selected;
         if (locked) {
-            appendSystem(`${player.name} is already locked by another local agent.`);
+            appendSystem(`${player.name} is already locked by another manager.`);
             emit();
             return;
         }
@@ -308,6 +403,11 @@ export function createFirestormCore() {
             completeTransfer(playerId);
             return;
         }
+        if (state.rosterLock) {
+            appendSystem('Your season squad is locked. Use Transfer out to make an allowed change.');
+            emit();
+            return;
+        }
 
         const snapshot = {
             draftedBy: player.draftedBy ?? null,
@@ -317,14 +417,20 @@ export function createFirestormCore() {
 
         const user = await getFantasyUser();
         if (user) {
-            const endpoint = selected ? 'undraft' : 'draft';
-            const response = await authenticatedRequest(`/fantasy/${endpoint}`, {
-                method: 'POST',
-                body: JSON.stringify({ playerId }),
-            });
-            if (!response.ok) {
-                const payload = await response.json().catch(() => ({}));
-                appendSystem(`Draft action failed: ${payload.error || `server_${response.status}`}.`);
+            try {
+                const endpoint = selected ? 'undraft' : 'draft';
+                const response = await authenticatedRequest(`/fantasy/${endpoint}`, {
+                    method: 'POST',
+                    body: JSON.stringify({ playerId }),
+                });
+                if (!response.ok) {
+                    const payload = await response.json().catch(() => ({}));
+                    appendSystem(`Draft action failed: ${payload.error || `server_${response.status}`}.`);
+                    emit();
+                    return;
+                }
+            } catch (error) {
+                appendSystem(`Draft action failed: ${error instanceof Error ? error.message : String(error)}.`);
                 emit();
                 return;
             }
@@ -332,6 +438,7 @@ export function createFirestormCore() {
 
         if (selected) {
             state.selectedIds.delete(playerId);
+            state.startingIds = state.startingIds.filter((id) => id !== playerId);
             if (state.game.captainId === playerId) state.game.captainId = null;
             player.draftedBy = null;
             player.draftedAt = null;
@@ -346,21 +453,33 @@ export function createFirestormCore() {
         state.activePlayerId = playerId;
         localStorage.setItem(LS_KEYS.activePlayer, playerId);
         saveSelection();
+        syncStartingIds();
         saveGame();
-        awardAccountProgress(5, 2, 0.65);
-        appendSystem(`${player.name} ${selected ? 'released' : 'drafted'} ${user ? 'on the live Firestore board' : 'into the local Firestorm board'}.`);
+        awardAccountProgress(2, 0.65);
+        if (state.gameweekPick) state.gameweekPick.status = 'unconfirmed';
+        persistGuestSquad();
+        appendSystem(`${player.name} ${selected ? 'released' : 'drafted'} ${user ? 'to your saved SQL squad' : 'into this browser-only squad'}.`);
         emit();
     }
 
     function beginTransfer(playerId) {
+        if (!state.rosterLock) {
+            appendSystem('Lock your season squad before making transfers.');
+            emit();
+            return;
+        }
         if (!state.selectedIds.has(playerId)) {
             appendSystem('Select a player already in your squad to transfer out.');
             emit();
             return;
         }
+        state.filter = 'all';
+        state.query = '';
+        localStorage.setItem(LS_KEYS.filter, state.filter);
+        localStorage.setItem(LS_KEYS.query, state.query);
         state.transferOutId = playerId;
         state.activePlayerId = playerId;
-        appendSystem('Transfer out selected. Choose an available replacement from the player cards.');
+        appendSystem('Transfer out selected. Search all available players or filter by position to choose a replacement.');
         emit();
     }
 
@@ -371,6 +490,7 @@ export function createFirestormCore() {
     }
 
     async function completeTransfer(playerId) {
+        if (state.autoPicking || state.rosterLockSaving) return;
         const outgoing = state.players.find((candidate) => candidate.id === state.transferOutId);
         const incoming = state.players.find((candidate) => candidate.id === playerId);
         if (!outgoing || !incoming || outgoing.id === incoming.id) {
@@ -378,9 +498,14 @@ export function createFirestormCore() {
             emit();
             return;
         }
+        if (state.selectedIds.has(incoming.id)) {
+            appendSystem('That player is already in your squad. Choose an available replacement.');
+            emit();
+            return;
+        }
         const locked = Boolean(incoming.draftedBy) && incoming.draftedBy !== state.guestId;
         if (locked) {
-            appendSystem(`${incoming.name} is already locked by another local agent.`);
+            appendSystem(`${incoming.name} is already locked by another manager.`);
             emit();
             return;
         }
@@ -390,21 +515,40 @@ export function createFirestormCore() {
             emit();
             return;
         }
+        const remainingSquad = getSelectedPlayers().filter((player) => player.id !== outgoing.id);
+        const positionLimit = SQUAD_POSITION_LIMITS[incoming.position];
+        if (!positionLimit || remainingSquad.filter((player) => player.position === incoming.position).length >= positionLimit) {
+            appendSystem(`Transfer blocked: your squad already has the maximum number of ${incoming.position} players.`);
+            emit();
+            return;
+        }
+        if (remainingSquad.filter((player) => player.team === incoming.team).length >= 3) {
+            appendSystem(`Transfer blocked: your squad can have no more than 3 players from ${incoming.team}.`);
+            emit();
+            return;
+        }
         const user = await getFantasyUser();
         if (user) {
-            const response = await authenticatedRequest('/fantasy/transfer', {
-                method: 'POST',
-                body: JSON.stringify({ outgoingPlayerId: outgoing.id, incomingPlayerId: incoming.id }),
-            });
-            if (!response.ok) {
-                const payload = await response.json().catch(() => ({}));
-                appendSystem(`Transfer failed: ${payload.error || `server_${response.status}`}.`);
+            try {
+                const response = await authenticatedRequest('/fantasy/transfer', {
+                    method: 'POST',
+                    body: JSON.stringify({ outgoingPlayerId: outgoing.id, incomingPlayerId: incoming.id }),
+                });
+                if (!response.ok) {
+                    const payload = await response.json().catch(() => ({}));
+                    appendSystem(`Transfer failed: ${payload.error || `server_${response.status}`}.`);
+                    emit();
+                    return;
+                }
+            } catch (error) {
+                appendSystem(`Transfer failed: ${error instanceof Error ? error.message : String(error)}.`);
                 emit();
                 return;
             }
         }
         state.selectedIds.delete(outgoing.id);
         state.selectedIds.add(incoming.id);
+        state.startingIds = state.startingIds.filter((id) => id !== outgoing.id);
         outgoing.draftedBy = null;
         outgoing.draftedAt = null;
         outgoing.status = 'available';
@@ -414,15 +558,24 @@ export function createFirestormCore() {
         if (state.game.captainId === outgoing.id) state.game.captainId = incoming.id;
         if (state.game.freeTransfers > 0) state.game.freeTransfers -= 1;
         else state.game.transferHits += 1;
+        if (state.rosterLock) state.rosterLock.playerIds = Array.from(state.selectedIds);
         state.transferOutId = null;
         state.activePlayerId = incoming.id;
         saveSelection();
+        syncStartingIds();
         saveGame();
-        appendSystem(`${outgoing.name} transferred out for ${incoming.name}${user ? ' on the live Firestore board' : ''}.`);
+        if (state.gameweekPick) state.gameweekPick.status = 'unconfirmed';
+        persistGuestSquad();
+        appendSystem(`${outgoing.name} transferred out for ${incoming.name}${user ? ' in your saved SQL squad' : ' in this browser-only squad'}.`);
         emit();
     }
 
     async function clearBoard() {
+        if (state.rosterLock) {
+            appendSystem('Your season squad is locked. Transfers remain available; the full squad cannot be cleared.');
+            emit();
+            return;
+        }
         const selected = getSelectedPlayers();
         if (!selected.length) {
             appendSystem('No locked players on the board to clear.');
@@ -430,19 +583,249 @@ export function createFirestormCore() {
             return;
         }
 
-        appendSystem(`Clearing ${selected.length} locked slots from the local board...`);
-        emit();
+        const user = await getFantasyUser();
+        if (user) {
+            if (!window.confirm(`Clear all ${selected.length} players from your saved squad? This cannot be undone.`)) return;
+            try {
+                const response = await authenticatedRequest('/fantasy/squad/clear', { method: 'POST' });
+                if (!response.ok) {
+                    const payload = await response.json().catch(() => ({}));
+                    appendSystem(`Squad clear failed: ${payload.error || `server_${response.status}`}.`);
+                    emit();
+                    return;
+                }
+            } catch (error) {
+                appendSystem(`Squad clear failed: ${error instanceof Error ? error.message : String(error)}.`);
+                emit();
+                return;
+            }
+        }
 
         state.selectedIds = new Set();
+        state.startingIds = [];
         state.game.captainId = null;
         state.game.freeTransfers = 1;
         state.game.transferHits = 0;
         state.transferOutId = null;
         saveSelection();
+        saveStartingIds();
         saveGame();
-        awardAccountProgress(2, 1, 0.3);
-        appendSystem('Board cleared and local database updated.');
+        awardAccountProgress(1, 0.3);
+        state.gameweekPick = null;
+        persistGuestSquad();
+        appendSystem(user ? 'Saved squad cleared from SQL.' : 'Browser-only squad cleared.');
         emit();
+    }
+
+    async function autoPickSquad() {
+        if (state.rosterLock) {
+            appendSystem('Your season squad is already locked. Use transfers to change players.');
+            emit();
+            return;
+        }
+        const current = getSelectedPlayers();
+        if (current.length === 15 && !window.confirm('Replace your current 15-player squad with a different auto-picked squad?')) return;
+
+        const generated = buildAutoPick(
+            current.length === 15 ? [] : current,
+            state.players,
+            Array.from(state.selectedIds),
+        );
+        if (!generated) {
+            state.rosterActionError = 'A different complete squad could not be built from the available players. Keep your current picks or try again.';
+            appendSystem(state.rosterActionError);
+            emit();
+            return;
+        }
+
+        state.autoPicking = true;
+        state.rosterActionError = '';
+        emit();
+        try {
+            const user = await getFantasyUser();
+            const playerIds = generated.map((player) => player.id);
+            if (user) {
+                const response = await authenticatedRequest('/fantasy/squad/replace', {
+                    method: 'POST',
+                    body: JSON.stringify({ playerIds }),
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.error || `server_${response.status}`);
+            }
+
+            const nextIds = new Set(playerIds);
+            state.players.forEach((player) => {
+                if (state.selectedIds.has(player.id) && !nextIds.has(player.id)) {
+                    player.draftedBy = null;
+                    player.draftedAt = null;
+                    player.status = 'available';
+                }
+                if (nextIds.has(player.id)) {
+                    player.draftedBy = user ? user.uid : state.guestId;
+                    player.draftedAt = new Date().toISOString();
+                    player.status = 'drafted';
+                }
+            });
+            state.selectedIds = nextIds;
+            state.game.captainId = null;
+            state.transferOutId = null;
+            state.gameweekPick = null;
+            state.activePlayerId = generated[0]?.id || state.activePlayerId;
+            state.autoPickUsed = true;
+            saveSelection();
+            syncStartingIds();
+            saveGame();
+            persistGuestSquad();
+            appendSystem(`Auto-picked a complete 15-player squad${user ? ' and saved it to your account' : ' for this browser'}. You can generate a different one before locking.`);
+        } catch (error) {
+            state.rosterActionError = describeSquadActionError(error);
+            appendSystem(`Auto-pick failed: ${state.rosterActionError}.`);
+        } finally {
+            state.autoPicking = false;
+            emit();
+        }
+    }
+
+    function canLockSeasonRoster() {
+        const squad = getSelectedPlayers();
+        if (squad.length !== 15) return false;
+        const counts = { GK: 0, DEF: 0, MID: 0, FW: 0 };
+        const teamCounts = new Map();
+        let budget = 0;
+        for (const player of squad) {
+            counts[player.position] = (counts[player.position] || 0) + 1;
+            teamCounts.set(player.team, (teamCounts.get(player.team) || 0) + 1);
+            budget += Number(player.price);
+        }
+        return counts.GK === 2 && counts.DEF === 5 && counts.MID === 5 && counts.FW === 3
+            && [...teamCounts.values()].every((count) => count <= 3)
+            && budget <= SQUAD_BUDGET;
+    }
+
+    async function lockSeasonRoster() {
+        if (state.rosterLock || !canLockSeasonRoster()) {
+            appendSystem(state.rosterLock
+                ? 'Your season squad has already been locked.'
+                : 'Complete a valid 15-player squad before locking registration.');
+            emit();
+            return;
+        }
+        const user = await getFantasyUser();
+        if (!window.confirm('Lock these 15 players for the season? You can still make transfers, but you cannot clear or rebuild the squad.')) return;
+
+        state.rosterLockSaving = true;
+        state.rosterActionError = '';
+        emit();
+        try {
+            if (!user) {
+                state.rosterLock = {
+                    seasonKey: currentSeasonKey(),
+                    confirmedAt: new Date().toISOString(),
+                    playerIds: Array.from(state.selectedIds),
+                    localOnly: true,
+                };
+                persistGuestSquad();
+                appendSystem('Your season squad is locked in this browser. Sign in to sync it to your account.');
+                return;
+            }
+            const response = await authenticatedRequest('/fantasy/squad/lock', { method: 'POST' });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `server_${response.status}`);
+            if (!payload.rosterLock?.confirmedAt || !Array.isArray(payload.rosterLock.playerIds)) {
+                throw new Error('The server did not return the saved season registration.');
+            }
+            state.rosterLock = payload.rosterLock;
+            persistGuestSquad();
+            if (state.gameweekPick) state.gameweekPick.status = 'unconfirmed';
+            appendSystem('Your 15-player season squad is locked. Transfers remain available; formation and weekly picks are managed separately.');
+        } catch (error) {
+            state.rosterActionError = describeSquadActionError(error);
+            appendSystem(`Season squad was not locked: ${state.rosterActionError}.`);
+        } finally {
+            state.rosterLockSaving = false;
+            emit();
+        }
+    }
+
+    async function confirmLineup() {
+        const user = await getFantasyUser();
+        if (!state.rosterLock) {
+            appendSystem('Lock your 15-player season squad before confirming a weekly lineup.');
+            emit();
+            return;
+        }
+
+        const playerIds = Array.from(state.selectedIds);
+        const startingPlayerIds = getStartingPlayers().map((player) => player.id);
+        if (playerIds.length !== 15 || startingPlayerIds.length !== 11) {
+            appendSystem('A complete 15-player squad and valid starting XI are required before confirmation.');
+            emit();
+            return;
+        }
+        if (!state.game.captainId || !startingPlayerIds.includes(state.game.captainId)) {
+            appendSystem('Choose a captain from your starting XI before confirmation.');
+            emit();
+            return;
+        }
+
+        state.lineupSaving = true;
+        emit();
+        try {
+            let payload = {};
+            if (user) {
+                const response = await authenticatedRequest('/fantasy/squad/confirm', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        playerIds,
+                        startingPlayerIds,
+                        formation: state.game.formation,
+                        captainId: state.game.captainId,
+                    }),
+                });
+                payload = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    appendSystem(`Lineup confirmation failed: ${payload.error || `server_${response.status}`}.`);
+                    return;
+                }
+            }
+
+            state.gameweekPick = {
+                gameweekKey: payload.gameweekKey || 'current',
+                playerIds,
+                startingPlayerIds,
+                formation: state.game.formation,
+                captainId: state.game.captainId,
+                status: 'confirmed',
+                confirmedAt: payload.confirmedAt || new Date().toISOString(),
+            };
+            persistGuestSquad();
+            appendSystem(user
+                ? 'Starting XI confirmed and saved to your account.'
+                : 'Starting XI confirmed in this browser. Sign in to sync it to your account.');
+        } catch (error) {
+            appendSystem(`Lineup confirmation failed: ${error instanceof Error ? error.message : String(error)}.`);
+        } finally {
+            state.lineupSaving = false;
+            emit();
+        }
+    }
+
+    function getLineupConfirmation() {
+        const pick = state.gameweekPick;
+        if (!pick || pick.status !== 'confirmed') return null;
+        const sameIds = (left, right) => {
+            const a = [...left].sort();
+            const b = [...right].sort();
+            return a.length === b.length && a.every((id, index) => id === b[index]);
+        };
+        const currentPlayers = Array.from(state.selectedIds);
+        const currentStarters = getStartingPlayers().map((player) => player.id);
+        return pick.formation === state.game.formation
+            && pick.captainId === state.game.captainId
+            && sameIds(pick.playerIds, currentPlayers)
+            && sameIds(pick.startingPlayerIds, currentStarters)
+            ? pick.confirmedAt
+            : null;
     }
 
     function setFilter(filter) {
@@ -464,49 +847,99 @@ export function createFirestormCore() {
     }
 
     function setForumRoom(room) {
-        state.forumRoom = room;
-        localStorage.setItem(LS_KEYS.forumRoom, room);
+        state.forumRoom = normalizeForumRoom(room);
+        localStorage.setItem(LS_KEYS.forumRoom, state.forumRoom);
         emit();
     }
 
     function setFormation(formation) {
-        const allowed = ['3-4-3', '3-5-2', '4-4-2', '4-5-1', '4-3-3', '5-3-2', '5-4-1'];
+        const allowed = ['3-4-3', '3-5-2', '4-3-3', '4-4-2', '4-5-1', '5-2-3', '5-3-2', '5-4-1'];
         if (!allowed.includes(formation)) return;
+        if (!state.rosterLock) {
+            appendSystem('Lock your season squad first. Formation is managed with your weekly starting XI.');
+            emit();
+            return;
+        }
         state.game.formation = formation;
+        syncStartingIds();
+        if (!state.startingIds.includes(state.game.captainId)) state.game.captainId = null;
         saveGame();
-        appendSystem(`Formation set to ${formation} for the next local gameweek.`);
+        appendSystem(`Formation set to ${formation}. Confirm your XI to save the change.`);
         emit();
     }
 
     function setCaptain(playerId) {
-        if (!state.selectedIds.has(playerId)) return;
+        if (!state.rosterLock) {
+            appendSystem('Lock your season squad before setting a weekly captain.');
+            emit();
+            return;
+        }
+        if (!state.startingIds.includes(playerId)) {
+            appendSystem('Choose your captain from the starting XI.');
+            emit();
+            return;
+        }
         state.game.captainId = playerId;
         saveGame();
         const player = state.players.find((entry) => entry.id === playerId);
-        appendSystem(`${player?.name || 'Selected player'} is now captain.`);
+        appendSystem(`${player?.name || 'Selected player'} is now captain. Confirm your XI to save the change.`);
         emit();
     }
 
     function getStartingPlayers() {
-        const [defenders, midfielders, forwards] = state.game.formation.split('-').map(Number);
-        const limits = { GK: 1, DEF: defenders, MID: midfielders, FW: forwards };
         const selected = getSelectedPlayers();
-        return Object.entries(limits).flatMap(([position, count]) => selected.filter((player) => player.position === position).slice(0, count));
+        return state.startingIds
+            .map((id) => selected.find((player) => player.id === id))
+            .filter(Boolean);
+    }
+
+    function canConfirmLineup() {
+        const starters = getStartingPlayers();
+        return Boolean(state.rosterLock)
+            && state.selectedIds.size === 15
+            && starters.length === 11
+            && starters.some((player) => player.id === state.game.captainId);
+    }
+
+    function toggleStartingPlayer(playerId) {
+        if (!state.rosterLock) {
+            state.lineupSelectionError = 'Lock your 15-player season squad before choosing a weekly starting XI.';
+            emit();
+            return false;
+        }
+        const result = toggleStartingId(
+            getSelectedPlayers(),
+            state.startingIds,
+            state.game.formation,
+            playerId,
+        );
+        if (result.error) {
+            state.lineupSelectionError = result.error;
+            appendSystem(result.error);
+            emit();
+            return false;
+        }
+
+        state.lineupSelectionError = '';
+        state.startingIds = result.startingIds;
+        saveStartingIds();
+        if (!state.startingIds.includes(state.game.captainId)) state.game.captainId = null;
+        saveGame();
+        if (state.gameweekPick) state.gameweekPick.status = 'unconfirmed';
+        persistGuestSquad();
+        emit();
+        return true;
     }
 
     function getCommunityLeaderboard(count = 100) {
-        const stored = loadJson('firestorm.communityLeaderboard', []);
-        if (!Array.isArray(stored) || stored.length === 0) {
-            return [];
-        }
-
-        return stored.slice(0, count).map((entry, index) => ({
-            id: String(entry?.id || `manager-${index + 1}`),
-            name: String(entry?.name || `Manager ${index + 1}`),
-            points: Number(entry?.points ?? 0),
-            stars: clamp(Number(entry?.stars ?? 0), 0, 10),
-            weeklyPoints: Number(entry?.weeklyPoints ?? 0),
-            active: Boolean(entry?.active ?? true),
+        return state.communityLeaderboard.slice(0, count).map((manager) => ({
+            id: String(manager.userId),
+            name: String(manager.name || 'Manager'),
+            points: Number(manager.weeklyPoints),
+            stars: 0,
+            weeklyPoints: Number(manager.weeklyPoints),
+            managerRank: Number(manager.managerRank),
+            active: true,
         }));
     }
 
@@ -515,33 +948,109 @@ export function createFirestormCore() {
         emit();
     }
 
-    function postChat(text) {
+    async function postChat(text) {
         const trimmed = String(text || '').trim();
-        if (!trimmed) return;
-        const room = state.forumRoom;
-
-        state.chat.push({
-            role: 'manager',
-            room,
-            text: trimmed,
-            time: new Date().toISOString(),
-        });
-        state.chat = state.chat.slice(-80);
-        saveChat();
-        awardWalletRevenue(1.5, 1, 0.25);
-        emit();
-
-        window.setTimeout(() => {
-            state.chat.push({
-                role: 'assistant',
-                room,
-                text: `Firestorm acknowledges: "${trimmed.slice(0, 72)}${trimmed.length > 72 ? '...' : ''}"`,
-                time: new Date().toISOString(),
+        if (!trimmed) return false;
+        state.forumError = '';
+        try {
+            const response = await authenticatedRequest('/forum/posts', {
+                method: 'POST',
+                body: JSON.stringify({ room: state.forumRoom, text: trimmed }),
             });
-            state.chat = state.chat.slice(-80);
-            saveChat();
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `forum_post_${response.status}`);
+            if (!payload.post?.id) throw new Error('forum_post_response_invalid');
+            state.chat = [...state.chat.filter((entry) => entry.id !== payload.post.id), payload.post];
+        } catch (error) {
+            state.forumError = error instanceof Error ? error.message : String(error);
             emit();
-        }, 220);
+            return false;
+        }
+        emit();
+        return true;
+    }
+
+    async function replyToPost(postId, text, replyToId) {
+        const trimmed = String(text || '').trim();
+        if (!trimmed) return false;
+        state.forumError = '';
+        try {
+            const response = await authenticatedRequest(`/forum/posts/${encodeURIComponent(postId)}/replies`, {
+                method: 'POST',
+                body: JSON.stringify({
+                    text: trimmed,
+                    ...(replyToId ? { replyToId } : {}),
+                }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `forum_reply_${response.status}`);
+            if (!payload.reply?.id) throw new Error('forum_reply_response_invalid');
+            state.forumReplies[postId] = [...(state.forumReplies[postId] || []), payload.reply];
+            state.chat = state.chat.map((post) => post.id === postId
+                ? { ...post, replyCount: (Number(post.replyCount) || 0) + 1 }
+                : post);
+            state.forumExpandedPostIds.add(postId);
+        } catch (error) {
+            state.forumError = error instanceof Error ? error.message : String(error);
+            emit();
+            return false;
+        }
+        emit();
+        return true;
+    }
+
+    async function refreshChallenges() {
+        state.challengeError = '';
+        try {
+            const response = await authenticatedRequest('/fantasy/challenges');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `challenges_${response.status}`);
+            state.challengeRequests = {
+                incoming: Array.isArray(payload.incoming) ? payload.incoming : [],
+                outgoing: Array.isArray(payload.outgoing) ? payload.outgoing : [],
+            };
+        } catch (error) {
+            state.challengeError = error instanceof Error ? error.message : String(error);
+        }
+        emit();
+    }
+
+    async function createChallenge(opponentId, sourcePostId) {
+        if (!opponentId) return;
+        state.challengeError = '';
+        try {
+            const response = await authenticatedRequest('/fantasy/challenges', {
+                method: 'POST',
+                body: JSON.stringify({ opponentId, ...(sourcePostId ? { sourcePostId } : {}) }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `challenge_${response.status}`);
+            state.communityUserId = opponentId;
+            await refreshChallenges();
+        } catch (error) {
+            state.challengeError = error instanceof Error ? error.message : String(error);
+            emit();
+        }
+    }
+
+    async function respondToChallenge(challengeId, decision) {
+        state.challengeError = '';
+        try {
+            const response = await authenticatedRequest(`/fantasy/challenges/${encodeURIComponent(challengeId)}/respond`, {
+                method: 'POST',
+                body: JSON.stringify({ decision }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `challenge_response_${response.status}`);
+            await refreshChallenges();
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            state.challengeError = {
+                challenger_lineup_not_confirmed: 'The challenger must confirm a valid starting lineup before this challenge can be accepted.',
+                target_lineup_not_confirmed: 'Confirm a valid starting lineup before accepting this challenge.',
+            }[message] || message;
+            emit();
+        }
     }
 
     function clearChat() {
@@ -573,10 +1082,10 @@ export function createFirestormCore() {
         if (correct) {
             state.arcade.score += choice.points;
             state.arcade.streak += 1;
-            awardWalletRevenue(choice.points, 4, 1.2);
+            awardAccountProgress(4, 1.2);
         } else {
             state.arcade.streak = 0;
-            awardWalletRevenue(1, 1, 0.15);
+            awardAccountProgress(1, 0.15);
         }
         saveArcade();
         appendSystem(correct ? `Arcade round won: ${question.prompt}` : `Arcade miss: ${question.prompt}`);
@@ -606,106 +1115,43 @@ export function createFirestormCore() {
         emit();
     }
 
-    function setSkipMode(skipMode) {
-        if (!ensureDemoWallet('change revenue settings')) return;
-        state.wallet.skipMode = Boolean(skipMode);
-        saveWallet();
-        appendSystem(state.wallet.skipMode ? 'Revenue will stack in the pending vault.' : 'Revenue now flows directly to spendable coins.');
-        emit();
-    }
-
-    function claimPendingRevenue() {
-        if (!ensureDemoWallet('claim demo revenue')) return;
-        const amount = Number(state.wallet.pendingRevenue ?? 0);
-        if (amount <= 0) {
-            appendSystem('No pending revenue is ready to claim yet.');
-            emit();
-            return;
-        }
-
-        state.wallet.coins += amount;
-        state.wallet.pendingRevenue = 0;
-        state.wallet.claimedRevenue = Number((getClaimedRevenue() + amount).toFixed(2));
-        saveWallet();
-        awardAccountProgress(2, 1, 0.4);
-        appendSystem(`Claimed ${amount.toFixed(1)} coins from accumulated activity revenue.`);
-        emit();
-    }
-
-    function requestWithdrawal() {
-        if (!ensureDemoWallet('request a demo withdrawal')) return;
-        if (state.account.kycStatus !== 'verified') {
-            appendSystem('Withdrawal is locked until KYC verification is complete.');
-            emit();
-            return;
-        }
-
-        const hasWalletRoute = state.account.wallets.some((wallet) => wallet.address);
-        if (!state.account.walletAddress && !hasWalletRoute) {
-            appendSystem('Add a verified wallet address before requesting withdrawal.');
-            emit();
-            return;
-        }
-
-        const amount = getWithdrawableBalance();
-        if (amount <= 0) {
-            appendSystem('No withdrawable balance is available yet.');
-            emit();
-            return;
-        }
-
-        state.wallet.coins = Math.max(0, state.wallet.coins - amount);
-        saveWallet();
-        awardAccountProgress(1, 0, 0.2);
-        appendSystem(`Withdrawal request staged for ${amount} coins to the verified crypto route.`);
-        emit();
-    }
-
-    function setKycStatus(status) {
-        const allowed = ['not_started', 'pending', 'verified', 'rejected'];
-        if (!allowed.includes(status)) return;
-
-        state.account.kycStatus = status;
-        state.account.lastActiveAt = new Date().toISOString();
-        saveAccount();
-        appendSystem(status === 'verified'
-            ? 'Identity verified. Withdrawal lane unlocked.'
-            : status === 'pending'
-                ? 'Identity review submitted. Withdrawal lane remains locked.'
-                : 'Verification state updated.');
-        emit();
-    }
-
-    function setWalletAddress(address) {
-        state.account.walletAddress = String(address || '').trim();
-        saveAccount();
-        emit();
-    }
-
     function updateProfile(field, value) {
         if (!['displayName', 'bio'].includes(field)) return;
         state.account[field] = String(value || '').slice(0, field === 'bio' ? 180 : 48);
+        state.profileSaved = false;
         saveAccount();
     }
 
-    function addWallet() {
-        state.account.wallets.push({ id: `wallet-${Date.now()}`, asset: 'USDT', network: 'Ethereum', address: '' });
-        saveAccount();
+    async function saveProfile(profile) {
+        const normalized = {
+            displayName: String(profile.displayName || '').trim().slice(0, 48),
+            bio: String(profile.bio || '').trim().slice(0, 180),
+            payoutAddress: String(profile.payoutAddress || '').trim(),
+            payoutNetwork: String(profile.payoutNetwork || ''),
+        };
+        state.account = { ...state.account, ...normalized };
+        state.profileError = '';
+        state.profileSaved = false;
+        state.profileSaving = true;
         emit();
-    }
-
-    function removeWallet(walletId) {
-        state.account.wallets = state.account.wallets.filter((wallet) => wallet.id !== walletId);
-        saveAccount();
-        emit();
-    }
-
-    function updateWallet(walletId, field, value) {
-        if (!['asset', 'network', 'address'].includes(field)) return;
-        const wallet = state.account.wallets.find((entry) => entry.id === walletId);
-        if (!wallet) return;
-        wallet[field] = String(value || '').trim();
-        saveAccount();
+        try {
+            const response = await authenticatedRequest('/fantasy/me/profile', {
+                method: 'PUT',
+                body: JSON.stringify(normalized),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `fantasy_profile_${response.status}`);
+            state.account = normalizeAccount(payload.profile || normalized);
+            state.profileSaved = true;
+            saveAccount();
+            return true;
+        } catch (error) {
+            state.profileError = error instanceof Error ? error.message : String(error);
+            return false;
+        } finally {
+            state.profileSaving = false;
+            emit();
+        }
     }
 
     function getTopPlayers(count = 10) {
@@ -740,25 +1186,35 @@ export function createFirestormCore() {
                 eyebrow: 'Fantasy Command',
                 description: 'FIFA-style player cards, the live table, and growth radar in one focused draft flow.',
             },
+            lineup: {
+                title: 'Formation & Team Selection',
+                eyebrow: 'Matchday setup',
+                description: 'Set your shape, starting XI, and captain for the gameweek.',
+            },
             trust: {
                 title: 'Trust Center',
                 eyebrow: 'Account & Wallet',
-                description: 'User progression, local earned-coin controls, identity status, and withdrawal readiness.',
+                description: 'Manage your account profile and preferences.',
             },
             community: {
-                title: 'Community',
-                eyebrow: 'Global Grid',
-                description: 'Top managers, direct challenges, and a focused live shout stream.',
+                title: 'Forums',
+                eyebrow: 'The Forum',
+                description: 'Public match threads, manager posts, replies, and challenges.',
             },
             leaderboard: {
                 title: 'Leaderboard',
                 eyebrow: 'The Table',
                 description: 'Real-time standings, user progression, and performance tiers.',
             },
+            history: {
+                title: 'FPL History',
+                eyebrow: 'Official Archive',
+                description: 'Browse official player points from completed gameweeks.',
+            },
             forum: {
                 title: 'Forum',
                 eyebrow: 'The Forum',
-                description: 'Banter Ground, draft chat, prediction lanes, and support.',
+                description: 'One room for every manager: the Banter Ground.',
             },
             nexus: {
                 title: 'The Nexus',
@@ -768,78 +1224,22 @@ export function createFirestormCore() {
             profile: {
                 title: 'User Profile',
                 eyebrow: 'Private Profile',
-                description: 'Identity trust, coins, KYC, and withdrawal controls.',
+                description: 'Manage your personal profile and account settings.',
             },
             arcade: {
                 title: 'The Arcade',
                 eyebrow: 'Gamified Box',
-                description: 'Quizzes, earned coins, and the revenue skip loop.',
+                description: 'Quizzes, quick challenges, and your activity score.',
             },
         };
         return map[route] || map.draft;
     }
 
-    function tickRevenue() {
-        if (state.walletStatus !== 'demo') return;
-        const now = Date.now();
-        const lastTick = Date.parse(state.wallet.lastTickAt || '') || now;
-        const elapsedMinutes = Math.max(0, (now - lastTick) / 60000);
-        if (elapsedMinutes < 0.25) return;
-
-        const generated = clamp(Number((elapsedMinutes * 0.45).toFixed(2)), 0, 18);
-        if (generated <= 0) {
-            state.wallet.lastTickAt = new Date(now).toISOString();
-            saveWallet();
-            return;
-        }
-
-        if (state.wallet.skipMode) {
-            state.wallet.pendingRevenue = Number((state.wallet.pendingRevenue + generated).toFixed(2));
-        } else {
-            state.wallet.coins = Number((state.wallet.coins + generated).toFixed(2));
-        }
-
-        state.wallet.lastTickAt = new Date(now).toISOString();
-        state.account.xp += Math.max(1, Math.round(generated / 2));
-        state.account.trustScore = clamp(state.account.trustScore + 1, 0, 100);
-        syncAccountLevel();
-        saveWallet();
-        saveAccount();
-    }
-
-    function awardWalletRevenue(coins, xp, revenueMultiplier = 0.25) {
-        const earned = clamp(Number((coins * revenueMultiplier).toFixed(2)), 0, 99);
-        if (state.walletStatus === 'demo') {
-            if (state.wallet.skipMode) {
-                state.wallet.pendingRevenue = Number((state.wallet.pendingRevenue + earned).toFixed(2));
-            } else {
-                state.wallet.coins = Number((state.wallet.coins + earned).toFixed(2));
-            }
-            saveWallet();
-        }
-
-        state.account.xp += xp;
-        state.account.trustScore = clamp(state.account.trustScore + 1, 0, 100);
-        syncAccountLevel();
-        saveAccount();
-    }
-
-    function awardAccountProgress(coins, xp, trust) {
-        if (state.walletStatus === 'demo') {
-            state.wallet.coins = Number((state.wallet.coins + coins).toFixed(2));
-            saveWallet();
-        }
+    function awardAccountProgress(xp, trust) {
         state.account.xp += xp;
         state.account.trustScore = clamp(state.account.trustScore + trust, 0, 100);
         syncAccountLevel();
         saveAccount();
-    }
-
-    function ensureDemoWallet(action) {
-        if (state.walletStatus === 'demo') return true;
-        appendSystem('Real wallet balances are read-only here. ' + action + ' is not available.');
-        emit();
-        return false;
     }
 
     function touchAccount() {
@@ -854,6 +1254,12 @@ export function createFirestormCore() {
 
     function saveSelection() {
         localStorage.setItem(LS_KEYS.selectedIds, JSON.stringify(Array.from(state.selectedIds)));
+        persistGuestSquad();
+    }
+
+    function saveStartingIds() {
+        localStorage.setItem(LS_KEYS.startingIds, JSON.stringify(state.startingIds));
+        persistGuestSquad();
     }
 
     function saveChat() {
@@ -865,48 +1271,70 @@ export function createFirestormCore() {
     }
 
     function saveAccount() {
-        localStorage.setItem(LS_KEYS.account, JSON.stringify(state.account));
+        const { payoutAddress, payoutNetwork, ...localAccount } = state.account;
+        localStorage.setItem(LS_KEYS.account, JSON.stringify(localAccount));
     }
 
     function saveWallet() {
-        if (state.walletStatus !== 'demo') return;
         localStorage.setItem(LS_KEYS.wallet, JSON.stringify(state.wallet));
     }
 
     function saveGame() {
         localStorage.setItem(LS_KEYS.game, JSON.stringify(state.game));
+        persistGuestSquad();
+    }
+
+    function persistGuestSquad() {
+        if (state.authenticated) return;
+        localStorage.setItem(LS_KEYS.guestSquad, JSON.stringify({
+            playerIds: Array.from(state.selectedIds),
+            startingPlayerIds: state.startingIds,
+            game: state.game,
+            rosterLock: state.rosterLock,
+            gameweekPick: state.gameweekPick,
+            autoPickUsed: state.autoPickUsed,
+        }));
     }
 
     return {
         state,
         onChange,
         refresh,
+        clearAccountSquad,
         getActivePlayer,
         getSelectedPlayers,
         getFilteredPlayers,
         getBudgetRemaining,
         getSquadBudget: () => SQUAD_BUDGET,
-        getWalletBalance,
-        getWalletStatusLabel,
-        getAvailableEarningsFormatted,
-        getPendingWithdrawalFormatted,
-        getWalletDetailAmounts,
-        getPendingRevenue,
-        getClaimedRevenue,
-        coinsToDollars,
-        formatDollars,
-        getWithdrawableBalance,
+        getAvailableYieldUnits,
+        getPendingYieldUnits,
+        getClaimedYieldUnits,
         getAverageOvr,
         getProgressionPercent,
         getProgressionLabel,
-        getKycSummary,
         getStartingPlayers,
+        canConfirmLineup,
+        canLockSeasonRoster,
+        toggleStartingPlayer,
+        getLineupConfirmation,
         getCommunityLeaderboard,
+        refreshForum,
+        refreshLeaderboard,
+        refreshHistory,
+        selectHistoryGameweek,
+        loadForumReplies,
+        replyToPost,
+        refreshChallenges,
+        createChallenge,
+        respondToChallenge,
         togglePlayer,
+        autoPickSquad,
+        lockSeasonRoster,
         beginTransfer,
         cancelTransfer,
         completeTransfer,
         clearBoard,
+        confirmLineup,
         setFilter,
         setQuery,
         setActivePlayer,
@@ -919,17 +1347,8 @@ export function createFirestormCore() {
         answerArcadeQuestion,
         resetArcade,
         sendArcadeRound,
-        setSkipMode,
-        claimPendingRevenue,
-        requestWithdrawal,
-        setKycStatus,
-        setWalletAddress,
         updateProfile,
-        addWallet,
-        removeWallet,
-        updateWallet,
-        tickRevenue,
-        refreshWallet,
+        saveProfile,
         getTopPlayers,
         getRouteDescriptor,
         ARCADE_QUESTIONS,
@@ -942,9 +1361,17 @@ export function createFirestormCore() {
     };
 }
 
-function loadLocalRoster() {
-    return LOCAL_PLAYER_SEED
-        .map(normalizePlayer)
+async function loadRosterFromServer() {
+    const response = await fetchWithTransientRetry(`${API_BASE}/fantasy/players`);
+    if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `player feed ${response.status}`);
+    }
+    const payload = await response.json();
+    const players = Array.isArray(payload.players) ? payload.players : [];
+    if (!players.length) throw new Error('empty SQL player registry');
+    return players
+        .map(normalizeBackendPlayer)
         .sort((a, b) => {
             const ovrDelta = b.stats.ovr - a.stats.ovr;
             if (ovrDelta !== 0) return ovrDelta;
@@ -952,149 +1379,80 @@ function loadLocalRoster() {
         });
 }
 
-async function loadRosterFromServer() {
-    try {
-        const response = await fetch(`${API_BASE}/fantasy/players`);
-        if (!response.ok) throw new Error(`player feed ${response.status}`);
-        const payload = await response.json();
-        const players = Array.isArray(payload.players) ? payload.players : [];
-        if (!players.length) throw new Error('empty player feed');
-        return players
-            .map(normalizeBackendPlayer)
-            .sort((a, b) => {
-                const ovrDelta = b.stats.ovr - a.stats.ovr;
-                if (ovrDelta !== 0) return ovrDelta;
-                return (b.stats.selectedByPercent - a.stats.selectedByPercent) || (POSITION_ORDER[a.position] - POSITION_ORDER[b.position]);
-            });
-    } catch (_error) {
-        return loadLocalRoster();
-    }
-
-    async function authenticatedRequest(path, options = {}) {
-        const token = await getFantasyIdToken();
-        if (!token) {
-            return new Response(JSON.stringify({ success: false, error: 'auth_required' }), {
-                status: 401,
-                headers: { 'Content-Type': 'application/json' },
-            });
-        }
-
-        async function refreshWallet() {
-            const user = await getFantasyUser();
-            if (!user) {
-                state.walletStatus = 'demo';
-                state.walletExists = null;
-                state.walletError = '';
-                emit();
-                return;
-            }
-
-            state.walletStatus = 'loading';
-            state.walletExists = null;
-            state.walletError = '';
-            state.wallet = normalizeWallet({
-                coins: 0,
-                pendingRevenue: 0,
-                claimedRevenue: 0,
-                availableEarningsMinor: 0,
-                lockedEarningsMinor: 0,
-                escrowedWagersMinor: 0,
-                pendingWithdrawalMinor: 0,
-                paidOutMinor: 0,
-                currency: 'USD',
-                currencyExponent: 2,
-            });
-            emit();
-
-            try {
-                const response = await authenticatedRequest('/fantasy/me/wallet');
-                if (!response.ok) {
-                    const payload = await response.json().catch((error) => {
-                        console.error('Wallet error response could not be parsed:', error);
-                        return {};
-                    });
-                    const errors = {
-                        auth_required: 'Sign in to view your wallet.',
-                        invalid_auth_token: 'Your sign-in expired. Sign in again to view your wallet.',
-                        wallet_access_denied: 'You do not have permission to view this wallet.',
-                        firestore_unavailable: 'Wallet service is temporarily unavailable.',
-                    };
-                    state.walletStatus = 'unavailable';
-                    state.walletError = errors[payload.error] || 'Wallet could not load.';
-                    console.error('Wallet request failed:', response.status, payload.error || 'unknown_error');
-                    return;
-                }
-
-                const payload = await response.json();
-                if (payload.success !== true || (payload.exists !== false && payload.exists !== true)) {
-                    throw new Error('Wallet response did not match the expected format.');
-                }
-                if (payload.exists && (!payload.wallet || typeof payload.wallet !== 'object')) {
-                    throw new Error('Wallet response is missing its wallet data.');
-                }
-
-                state.walletExists = payload.exists;
-                state.wallet = normalizeWallet({
-                    ...(payload.wallet || {}),
-                    coins: payload.wallet?.coins ?? 0,
-                    pendingRevenue: payload.wallet?.pendingRevenue ?? 0,
-                    claimedRevenue: payload.wallet?.claimedRevenue ?? 0,
-                    availableEarningsMinor: payload.wallet?.availableEarningsMinor ?? 0,
-                    lockedEarningsMinor: payload.wallet?.lockedEarningsMinor ?? 0,
-                    escrowedWagersMinor: payload.wallet?.escrowedWagersMinor ?? 0,
-                    pendingWithdrawalMinor: payload.wallet?.pendingWithdrawalMinor ?? 0,
-                    paidOutMinor: payload.wallet?.paidOutMinor ?? 0,
-                    currency: payload.wallet?.currency ?? 'USD',
-                    currencyExponent: payload.wallet?.currencyExponent ?? 2,
-                });
-                state.walletStatus = 'ready';
-            } catch (error) {
-                state.walletStatus = 'unavailable';
-                state.walletError = 'Wallet could not load. Try refreshing.';
-                console.error('Wallet refresh failed:', error);
-            } finally {
-                emit();
-            }
-        }
-
-        return fetch(`${API_BASE}${path}`, {
-            ...options,
-            headers: {
-                ...(options.headers || {}),
-                Authorization: 'Bearer ' + token,
-                'Content-Type': 'application/json',
-            },
+async function authenticatedRequest(path, options = {}) {
+    const token = await getFantasyIdToken();
+    if (!token) {
+        return new Response(JSON.stringify({ success: false, error: 'auth_required' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
         });
     }
 
-    async function loadAuthenticatedSquad(state) {
-        const user = await getFantasyUser();
-        if (!user) return;
+    return fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: {
+            ...(options.headers || {}),
+            Authorization: 'Bearer ' + token,
+            'Content-Type': 'application/json',
+        },
+    });
+}
 
-        const response = await authenticatedRequest('/fantasy/me/squad');
-        if (!response.ok) {
-            throw new Error(`squad ${response.status}`);
-        }
-
-        const payload = await response.json();
-        const ids = Array.isArray(payload.squad)
-            ? payload.squad.map((player) => String(player.playerId || player.id)).filter(Boolean)
-            : [];
-        state.selectedIds = new Set(ids);
-        state.selectedIds.forEach((id) => {
-            const player = state.players.find((candidate) => candidate.id === id);
-            if (player) {
-                player.draftedBy = user.uid;
-                player.status = 'drafted';
-            }
-        });
-        saveSelection();
+async function loadAuthenticatedSquad(state, isCurrentRefresh = () => true) {
+    const user = await getFantasyUser();
+    if (!user) {
+        if (!isCurrentRefresh()) return;
+        const guestSquad = restoreGuestSquadState(
+            loadJson(LS_KEYS.guestSquad, null),
+            state.players,
+            state.guestId,
+        );
+        if (guestSquad) Object.assign(state, guestSquad);
+        return;
     }
+
+    const response = await authenticatedRequest('/fantasy/me/squad');
+    if (!isCurrentRefresh()) return;
+    if (!response.ok) {
+        throw new Error(`squad ${response.status}`);
+    }
+
+    const payload = await response.json();
+    if (!isCurrentRefresh()) return;
+    state.gameweekPick = payload.gameweekPick || null;
+    state.rosterLock = payload.rosterLock || null;
+    if (state.gameweekPick) {
+        state.game.formation = state.gameweekPick.formation;
+        state.game.captainId = state.gameweekPick.captainId;
+        saveGame();
+    }
+    const ids = Array.isArray(payload.squad)
+        ? payload.squad.map((player) => String(player.playerId || player.id)).filter(Boolean)
+        : [];
+    state.selectedIds = new Set(ids);
+    state.startingIds = normalizeStartingIds(
+        getSelectedPlayers(),
+        state.game.formation,
+        state.gameweekPick?.startingPlayerIds || state.startingIds,
+    );
+    state.selectedIds.forEach((id) => {
+        const player = state.players.find((candidate) => candidate.id === id);
+        if (player) {
+            player.draftedBy = user.uid;
+            player.status = 'drafted';
+        }
+    });
+    localStorage.setItem(LS_KEYS.selectedIds, JSON.stringify([...state.selectedIds]));
+    localStorage.setItem(LS_KEYS.startingIds, JSON.stringify(state.startingIds));
 }
 
 function normalizeBackendPlayer(player) {
+    const id = String(player.id || player.player_id || '');
+    if (!/^player_\d+$/.test(id)) {
+        throw new Error('invalid SQL player registry record');
+    }
     return normalizePlayer({
-        id: String(player.id || player.player_id || player.name || `player-${Math.random().toString(36).slice(2, 10)}`),
+        id,
         name: String(player.name || 'Unnamed Player'),
         team: String(player.team || 'UNK'),
         position: normalizePosition(player.position),
@@ -1119,62 +1477,82 @@ function normalizePosition(position) {
 
 function normalizeAccount(value) {
     const xp = Math.max(0, Number(value.xp ?? DEFAULT_ACCOUNT.xp));
+    const savedDisplayName = String(value.displayName || DEFAULT_ACCOUNT.displayName);
     return {
-        displayName: String(value.displayName || DEFAULT_ACCOUNT.displayName),
+        displayName: savedDisplayName === 'Guest agent' ? DEFAULT_ACCOUNT.displayName : savedDisplayName,
         bio: String(value.bio || DEFAULT_ACCOUNT.bio),
-        kycStatus: ['not_started', 'pending', 'verified', 'rejected'].includes(value.kycStatus) ? value.kycStatus : DEFAULT_ACCOUNT.kycStatus,
+        payoutAddress: String(value.payoutAddress || ''),
+        payoutNetwork: String(value.payoutNetwork || ''),
         trustScore: clamp(Number(value.trustScore ?? DEFAULT_ACCOUNT.trustScore), 0, 100),
         xp,
         level: Math.max(1, Number(value.level ?? Math.floor(xp / 100) + 1)),
         accountLock: String(value.accountLock || DEFAULT_ACCOUNT.accountLock),
-        walletAddress: String(value.walletAddress || DEFAULT_ACCOUNT.walletAddress),
-        wallets: Array.isArray(value.wallets) ? value.wallets.map((wallet, index) => ({
-            id: String(wallet?.id || `wallet-${index}`),
-            asset: String(wallet?.asset || 'USDT'),
-            network: String(wallet?.network || 'Ethereum'),
-            address: String(wallet?.address || ''),
-        })) : [],
         createdAt: String(value.createdAt || DEFAULT_ACCOUNT.createdAt),
         lastActiveAt: String(value.lastActiveAt || DEFAULT_ACCOUNT.lastActiveAt),
     };
 }
 
-function normalizeGame(value) {
-    const formations = ['3-4-3', '3-5-2', '4-4-2', '4-5-1', '4-3-3', '5-3-2', '5-4-1'];
-    return {
-        formation: formations.includes(value.formation) ? value.formation : '3-4-3',
-        captainId: value.captainId ? String(value.captainId) : null,
-        freeTransfers: clamp(Number(value.freeTransfers ?? 1), 0, 5),
-        transferHits: Math.max(0, Number(value.transferHits ?? 0)),
-    };
-}
-
 function normalizeWallet(value) {
+    const existing = value && typeof value === 'object' ? value : {};
+    const normalizeUnits = (amount) => {
+        const units = Number(amount);
+        return Number.isSafeInteger(units) && units > 0 ? units : 0;
+    };
     return {
-        coins: Number(value.coins ?? DEFAULT_WALLET.coins),
-        pendingRevenue: Number(value.pendingRevenue ?? DEFAULT_WALLET.pendingRevenue),
-        claimedRevenue: Number(value.claimedRevenue ?? DEFAULT_WALLET.claimedRevenue),
-        withdrawable: Number(value.withdrawable ?? DEFAULT_WALLET.withdrawable),
-        availableEarningsMinor: Number(value.availableEarningsMinor ?? 0),
-        lockedEarningsMinor: Number(value.lockedEarningsMinor ?? 0),
-        escrowedWagersMinor: Number(value.escrowedWagersMinor ?? 0),
-        pendingWithdrawalMinor: Number(value.pendingWithdrawalMinor ?? 0),
-        paidOutMinor: Number(value.paidOutMinor ?? 0),
-        currency: String(value.currency ?? 'USD'),
-        currencyExponent: Number(value.currencyExponent ?? 2),
-        skipMode: Boolean(value.skipMode ?? DEFAULT_WALLET.skipMode),
-        lastTickAt: String(value.lastTickAt || DEFAULT_WALLET.lastTickAt),
+        ...existing,
+        availableYieldUnits: normalizeUnits(existing.availableYieldUnits),
+        pendingYieldUnits: normalizeUnits(existing.pendingYieldUnits),
+        claimedYieldUnits: normalizeUnits(existing.claimedYieldUnits),
+        skipMode: Boolean(existing.skipMode ?? DEFAULT_WALLET.skipMode),
     };
 }
 
-function normalizeForumRoom(value) {
-    const allowed = new Set(['banter-ground', 'draft-lab', 'prediction-desk', 'wallet-support', 'club-rivals']);
-    return allowed.has(value) ? value : 'banter-ground';
+async function loadAuthenticatedProfile(state, isCurrentRefresh = () => true) {
+    state.profileError = '';
+    try {
+        const response = await authenticatedRequest('/fantasy/me/profile');
+        const payload = await response.json().catch(() => ({}));
+        if (!isCurrentRefresh()) return;
+        if (!response.ok) throw new Error(payload.error || `fantasy_profile_${response.status}`);
+        if (payload.profile && typeof payload.profile === 'object') {
+            state.account = normalizeAccount({ ...state.account, ...payload.profile });
+        }
+    } catch (error) {
+        if (isCurrentRefresh()) {
+            state.profileError = error instanceof Error ? error.message : String(error);
+        }
+    }
+}
+
+async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
+    const user = await getFantasyUser();
+    if (!user) return;
+
+    if (!isCurrentRefresh()) return;
+    state.walletError = '';
+    try {
+        const response = await authenticatedRequest('/fantasy/me/wallet');
+        const payload = await response.json().catch(() => ({}));
+        if (!isCurrentRefresh()) return;
+        if (!response.ok) throw new Error(payload.error || `wallet_${response.status}`);
+        state.walletExists = payload.exists === true;
+        if (payload.wallet && typeof payload.wallet === 'object') {
+            state.wallet = normalizeWallet({ ...state.wallet, ...payload.wallet });
+        }
+    } catch (error) {
+        if (isCurrentRefresh()) {
+            state.walletError = error instanceof Error ? error.message : String(error);
+        }
+    }
+}
+
+function normalizeForumRoom() {
+    return 'banter-ground';
 }
 
 function migrateChatRooms(entries) {
     return Array.isArray(entries)
-        ? entries.map((entry) => ({
+        ? entries.filter((entry) => ['global', 'banter-ground'].includes(entry?.room)).map((entry) => ({
             ...entry,
             room: entry?.room === 'global' ? 'banter-ground' : normalizeForumRoom(entry?.room),
         }))
@@ -1240,7 +1618,7 @@ function normalizeArcade(value) {
 }
 
 function renderPlayerCard(player, options = {}) {
-    const { active = false, selected = false, locked = false, transferOut = false, transferTarget = false } = options;
+    const { active = false, selected = false, locked = false, transferOut = false, transferTarget = false, canSelect = true, canTransfer = true } = options;
     const stats = player.stats;
     return `
         <article class="draft-card ${active ? 'is-active' : ''} ${selected ? 'is-selected' : ''} ${locked ? 'is-locked' : ''} ${transferOut ? 'is-transfer-out' : ''}" data-action="focus-player" data-player-id="${escapeHtml(player.id)}">
@@ -1273,10 +1651,13 @@ function renderPlayerCard(player, options = {}) {
                 <span>Form ${Number(player.form ?? 0).toFixed(1)}</span>
                 <span>£${Number(player.price ?? 0).toFixed(1)}m</span>
                 ${transferOut ? `<button type="button" class="draft-card__action is-transfer" data-action="cancel-transfer">Cancel</button>` :
-                    selected ? `<button type="button" class="draft-card__action is-transfer" data-action="transfer-out" data-player-id="${escapeHtml(player.id)}">Transfer out</button>` :
+                    selected && canTransfer ? `<button type="button" class="draft-card__action is-transfer" data-action="transfer-out" data-player-id="${escapeHtml(player.id)}">Transfer out</button>` :
+                        selected && canSelect ? `<button type="button" class="draft-card__action" data-action="toggle-player" data-player-id="${escapeHtml(player.id)}">Remove</button>` :
+                            selected ? `<span class="draft-card__action is-selected">In squad</span>` :
                         transferTarget ? `<button type="button" class="draft-card__action is-transfer" data-action="transfer-in" data-player-id="${escapeHtml(player.id)}">Transfer in</button>` :
                             locked ? `<span class="draft-card__action is-selected">Locked</span>` :
-                                `<button type="button" class="draft-card__action" data-action="toggle-player" data-player-id="${escapeHtml(player.id)}">Select</button>`}
+                                canSelect ? `<button type="button" class="draft-card__action" data-action="toggle-player" data-player-id="${escapeHtml(player.id)}">Select</button>` :
+                                    `<span class="draft-card__action is-selected">Registration locked</span>`}
             </div>
             <div class="draft-card__badge ${stats.rarity}"></div>
         </article>
@@ -1296,16 +1677,17 @@ function renderStatBar(label, primary, secondary) {
 }
 
 function renderPitchBoard(core) {
-    const selected = core.getSelectedPlayers();
+    const starters = core.getStartingPlayers();
+    const [defenderCount, midfielderCount, forwardCount] = core.state.game.formation.split('-').map(Number);
     const groups = [
         { position: 'GK', label: 'Goalkeeper', count: 1, hint: 'Anchor' },
-        { position: 'DEF', label: 'Defender', count: 4, hint: 'Back line' },
-        { position: 'MID', label: 'Midfielder', count: 4, hint: 'Engine room' },
-        { position: 'FW', label: 'Forward', count: 2, hint: 'Finishers' },
+        { position: 'DEF', label: 'Defender', count: defenderCount, hint: 'Back line' },
+        { position: 'MID', label: 'Midfielder', count: midfielderCount, hint: 'Engine room' },
+        { position: 'FW', label: 'Forward', count: forwardCount, hint: 'Finishers' },
     ];
 
     return groups.map((group) => {
-        const players = selected.filter((player) => player.position === group.position);
+        const players = starters.filter((player) => player.position === group.position);
         const slots = [];
         for (let index = 0; index < group.count; index += 1) {
             const player = players[index];
@@ -1471,6 +1853,19 @@ function ensureGuestId() {
     const generated = `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     localStorage.setItem(LS_KEYS.guestId, generated);
     return generated;
+}
+
+function describeSquadActionError(error) {
+    const code = error instanceof Error ? error.message : String(error || '');
+    const messages = {
+        invalid_squad_composition: 'The squad needs 2 goalkeepers, 5 defenders, 5 midfielders, and 3 forwards.',
+        invalid_squad: 'The squad exceeds the £200m budget or contains invalid player data.',
+        team_limit_reached: 'Choose no more than 3 players from the same club.',
+        player_unavailable: 'One or more players are no longer available. Refresh the player list and try again.',
+        player_not_found: 'A selected player could not be found. Refresh the player list and try again.',
+        season_roster_locked: 'Your season squad is already locked. Use transfers to make changes.',
+    };
+    return messages[code] || code || 'The request could not be completed.';
 }
 
 function clamp(value, min, max) {

@@ -6,125 +6,80 @@
     <title>Goal Diggers | Football, fantasy, and matchday intelligence</title>
     <meta name="description" content="Choose your matchday lane: manage a fantasy squad with Goal Diggers Fantasy or follow predictions, tactics, highlights, and football news in Arena Prime.">
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="landing-extension.css">
-    <style>
-        :root { --ink:#f4f5f0; --muted:rgba(244,245,240,.68); --line:rgba(244,245,240,.2); --lime:#d9f26b; --cyan:#75d8d0; --night:#07100f; }
-        * { box-sizing:border-box; }
-        html,body { min-height:100%; }
-        body { margin:0; color:var(--ink); background:var(--night); font-family:"DM Sans",sans-serif; }
-        .portal { min-height:100svh; position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column; }
-        .scene,.scene::after { position:absolute; inset:0; }
-        .scene { z-index:-3; background:center/cover no-repeat; opacity:0; transform:scale(1.04); transition:opacity 1.1s ease,transform 6s ease; }
-        .scene-a { background:radial-gradient(circle at 70% 35%,rgba(69,224,195,.25),transparent 28%),linear-gradient(135deg,#102b39,#080c18 60%); }
-        .scene-b { background:radial-gradient(circle at 25% 30%,rgba(255,209,102,.22),transparent 26%),linear-gradient(145deg,#3a2920,#080c18 62%); }
-        .scene-c { background:radial-gradient(circle at 78% 26%,rgba(143,156,255,.25),transparent 24%),linear-gradient(135deg,#1a2144,#080c18 64%); }
-        .scene-d { background:radial-gradient(circle at 35% 70%,rgba(255,102,117,.2),transparent 25%),linear-gradient(145deg,#3a202d,#080c18 64%); }
-        .scene.active { opacity:1; transform:scale(1); }
-        .scene::after { content:""; background:linear-gradient(90deg,rgba(3,10,9,.88),rgba(3,10,9,.5) 46%,rgba(3,10,9,.3)),linear-gradient(0deg,rgba(3,10,9,.82),transparent 55%); }
-        #avatarCanvas { position:absolute; z-index:-1; right:3vw; bottom:9vh; width:min(46vw,620px); height:min(72vh,760px); pointer-events:none; filter:drop-shadow(0 24px 44px rgba(0,0,0,.45)); }
-        header,main,footer { width:min(1280px,calc(100% - 48px)); margin-inline:auto; }
-        header { display:flex; align-items:center; justify-content:space-between; padding:28px 0; border-bottom:1px solid var(--line); }
-        .brand,.eyebrow,.meta { font-family:"Barlow Condensed",sans-serif; text-transform:uppercase; }
-        .brand { display:flex; align-items:center; gap:12px; letter-spacing:.12em; font-size:17px; font-weight:700; color:var(--ink); text-decoration:none; }
-        .brand-mark { width:30px; height:30px; display:grid; place-items:center; color:var(--night); background:var(--lime); font-weight:800; clip-path:polygon(0 0,100% 0,100% 72%,72% 100%,0 100%); }
-        .status { display:flex; align-items:center; gap:9px; color:var(--muted); font-size:12px; letter-spacing:.08em; }
-        .status-dot { width:8px; height:8px; border-radius:50%; background:var(--lime); box-shadow:0 0 16px var(--lime); }
-        main { flex:1; display:grid; align-items:center; padding:7vh 0 8vh; }
-        .intro { max-width:720px; }
-        .eyebrow { color:var(--lime); font-size:15px; letter-spacing:.2em; font-weight:600; }
-        h1 { margin:18px 0 22px; font:700 clamp(4.5rem,12vw,10.5rem)/.78 "Barlow Condensed",sans-serif; letter-spacing:0; text-transform:uppercase; }
-        .lede { max-width:540px; color:var(--muted); font-size:clamp(1rem,1.8vw,1.25rem); line-height:1.55; }
-        .lede strong { color:var(--ink); }
-        .destinations { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:42px; max-width:850px; }
-        .destination { min-height:188px; padding:24px; color:var(--ink); text-decoration:none; border:1px solid rgba(244,245,240,.32); border-radius:10px; background:rgba(4,12,11,.48); -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); transition:transform .25s ease,border-color .25s ease,background .25s ease; }
-        .destination:hover,.destination:focus-visible { transform:translateY(-5px); border-color:var(--lime); background:rgba(9,24,21,.78); outline:none; }
-        .destination.syndicate:hover,.destination.syndicate:focus-visible { border-color:var(--cyan); }
-        .number { color:var(--lime); font:600 14px "Barlow Condensed",sans-serif; letter-spacing:.12em; }
-        .syndicate .number,.syndicate .arrow { color:var(--cyan); }
-        .destination h2 { margin:26px 0 8px; font:600 clamp(1.7rem,3vw,2.5rem) "Barlow Condensed",sans-serif; text-transform:uppercase; letter-spacing:0; }
-        .destination.fantasy { border-color:rgba(69,224,195,.5); background:linear-gradient(145deg,rgba(69,224,195,.18),rgba(8,12,24,.7)); }
-        .destination.syndicate { border-color:rgba(255,209,102,.5); background:linear-gradient(145deg,rgba(255,209,102,.16),rgba(8,12,24,.7)); }
-        .destination p { max-width:310px; margin:0; color:var(--muted); font-size:14px; line-height:1.45; }
-        .arrow { float:right; color:var(--lime); font-size:22px; }
-        footer { display:flex; justify-content:space-between; gap:20px; padding:18px 0 25px; color:var(--muted); border-top:1px solid var(--line); font-size:12px; }
-        .meta { letter-spacing:.1em; } #sceneLabel { color:var(--ink); }
-        @media (max-width:700px) { #avatarCanvas { right:-18vw; bottom:27vh; width:78vw; height:46vh; opacity:.72; } header,main,footer { width:calc(100% - 32px); } header { padding:19px 0; } .status { font-size:10px; } main { padding:10vh 0 7vh; align-items:end; } h1 { font-size:clamp(4.5rem,23vw,7rem); } .destinations { grid-template-columns:1fr; margin-top:30px; } .destination { min-height:145px; padding:20px; } .destination h2 { margin-top:18px; } footer { align-items:flex-start; flex-direction:column; } }
-    </style>
+    <link rel="stylesheet" href="/floodlights-portal.css?v=20261014-floodlights-1">
 </head>
 <body>
     <div class="portal">
-        <div class="scene scene-a active" data-label="Kick-off desk"></div>
-        <div class="scene scene-b" data-label="Squad building"></div>
-        <div class="scene scene-c" data-label="Manager battles"></div>
-        <div class="scene scene-d" data-label="Full-time stories"></div>
-        <canvas id="avatarCanvas" aria-label="Animated player slide background"></canvas>
-        <header><a class="brand" href="/" aria-label="Goal Diggers home"><span class="brand-mark">G</span> Goal Diggers</a><div class="status"><span class="status-dot"></span><span>Matchday systems online</span></div></header>
-        <main><section class="intro" aria-labelledby="page-title"><div class="eyebrow">Goal Diggers · football control room</div><h1 id="page-title">Choose your<br>matchday.</h1><p class="lede">One football universe, two ways in. <strong>Manage the game with Goal Diggers Fantasy</strong> or read the live matchday through Arena Prime.</p><section class="launch-grid" aria-label="Matchday information"><div class="countdown-card"><span>Next gameweek lock</span><strong id="gameweekCountdown" data-deadline="">--d --:--:--</strong><em id="gameweekLockLabel">Calculating the next lock window</em></div><form id="launchSignup" class="launch-signup"><label for="launchEmail">Matchday dispatch</label><div><input id="launchEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com" required><button type="submit">Join</button></div><small id="signupStatus">Season notes and launch signals. Confirmation required.</small></form></section><div class="destinations" aria-label="Choose a product"><a class="destination fantasy" href="/fantasy"><span class="number">01 / Goal Diggers Fantasy</span><span class="arrow" aria-hidden="true">↗</span><h2>Manage the game</h2><p>Draft your squad, challenge managers, climb leaderboards, and join the football community.</p></a><a class="destination syndicate" href="/predictions.html"><span class="number">02 / Arena Prime</span><span class="arrow" aria-hidden="true">↗</span><h2>Read the match</h2><p>Explore time-stamped predictions, tactics, highlights, news, and Telegram matchday channels.</p></a></div><section id="news" class="newswire" aria-labelledby="newsTitle"><div><span class="eyebrow">Live sports desk</span><h2 id="newsTitle">Fresh matchday signals</h2></div><div id="newsFeed" class="news-feed" aria-live="polite"><p>Connecting to the sports desk.</p></div></section></section></main>
-        <footer><span class="meta">Goal Diggers · Football, fantasy, and matchday intelligence</span><span><a href="mailto:support@goaldiggersfantasy.com" style="color:var(--ink);text-decoration:none">support@goaldiggersfantasy.com</a> · <a href="/terms" style="color:var(--ink);text-decoration:none">Terms</a> · <a href="/privacy" style="color:var(--ink);text-decoration:none">Privacy</a> · <span id="sceneLabel">Kick-off desk</span> · <span id="sceneCount">01</span> / 04</span></footer>
+        <header class="site-header">
+            <a class="brand" href="/" aria-label="Goal Diggers home"><span class="brand-mark">G</span> Goal Diggers</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="/fantasy">Fantasy</a>
+                <a href="/predictions.html">Arena Prime</a>
+            </nav>
+            <a class="header-cta" href="/fantasy">Open Fantasy</a>
+        </header>
+        <main class="portal-main">
+            <section class="intro" aria-labelledby="page-title">
+                <div class="portal-hero">
+                    <div>
+                        <p class="eyebrow">Goal Diggers · Season 2026/27</p>
+                        <h1 id="page-title">Build your edge.</h1>
+                        <p class="lede">A considered football platform: build your fantasy squad, follow matchday intelligence, and make every Sunday count.</p>
+                    </div>
+                    <div class="hero-season" aria-label="Football season">
+                        <span class="hero-season__label">Your season starts here</span>
+                        <span class="hero-season__mark" aria-hidden="true">GD</span>
+                    </div>
+                </div>
+                <section class="launch-grid" aria-label="Matchday information">
+                    <div class="countdown-card">
+                        <span>Next gameweek lock</span>
+                        <strong id="gameweekCountdown" data-deadline="">--d --:--:--</strong>
+                        <em id="gameweekLockLabel">Calculating the next lock window</em>
+                    </div>
+                    <form id="launchSignup" class="launch-signup">
+                        <label for="launchEmail">Matchday dispatch</label>
+                        <div>
+                            <input id="launchEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+                            <button type="submit">Join</button>
+                        </div>
+                        <small id="signupStatus">Season notes and launch signals. Confirmation required.</small>
+                    </form>
+                </section>
+                <div class="destinations" aria-label="Choose a product">
+                    <a class="destination fantasy" href="/fantasy">
+                        <span class="number">01 / Goal Diggers Fantasy</span>
+                        <span class="arrow" aria-hidden="true">↗</span>
+                        <h2>Manage the game</h2>
+                        <p>Draft your squad, challenge managers, climb leaderboards, and join the football community.</p>
+                    </a>
+                    <a class="destination syndicate" href="/predictions.html">
+                        <span class="number">02 / Arena Prime</span>
+                        <span class="arrow" aria-hidden="true">↗</span>
+                        <h2>Read the match</h2>
+                        <p>Explore time-stamped predictions, tactics, highlights, news, and matchday channels.</p>
+                    </a>
+                </div>
+                <section id="news" class="newswire" aria-labelledby="newsTitle">
+                    <div>
+                        <span class="eyebrow">Live sports desk</span>
+                        <h2 id="newsTitle">Fresh matchday signals</h2>
+                    </div>
+                    <div id="newsFeed" class="news-feed" aria-live="polite">
+                        <p>Connecting to the sports desk.</p>
+                    </div>
+                </section>
+            </section>
+        </main>
+        <footer class="site-footer">
+            <span class="meta">Goal Diggers · Football, fantasy, and matchday intelligence</span>
+            <span>
+                <a href="mailto:support@goaldiggersfantasy.com">support@goaldiggersfantasy.com</a>
+                · <a href="/terms">Terms</a>
+                · <a href="/privacy">Privacy</a>
+            </span>
+        </footer>
     </div>
     <script src="landing.js" defer></script>
-    <script>
-        const scenes=[...document.querySelectorAll('.scene')],sceneLabel=document.getElementById('sceneLabel'),sceneCount=document.getElementById('sceneCount'); let currentScene=0;
-        setInterval(()=>{ scenes[currentScene].classList.remove('active'); currentScene=(currentScene+1)%scenes.length; scenes[currentScene].classList.add('active'); sceneLabel.textContent=scenes[currentScene].dataset.label; sceneCount.textContent=String(currentScene+1).padStart(2,'0'); },5000);
-    </script>
-    <script type="module">
-        import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.168.0/build/three.module.js';
-
-        const canvas = document.getElementById('avatarCanvas');
-        const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-        const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-        const avatar = new THREE.Group();
-        const shell = new THREE.Mesh(
-            new THREE.IcosahedronGeometry(1.26, 2),
-            new THREE.MeshStandardMaterial({ color: 0x172f34, metalness: 0.82, roughness: 0.23, emissive: 0x061a1b, emissiveIntensity: 0.65, wireframe: true })
-        );
-        const visor = new THREE.Mesh(
-            new THREE.SphereGeometry(0.9, 32, 18, 0, Math.PI * 2, 0.2, Math.PI * 0.42),
-            new THREE.MeshStandardMaterial({ color: 0xd9f26b, metalness: 0.7, roughness: 0.18, emissive: 0x6b8218, emissiveIntensity: 0.4, transparent: true, opacity: 0.92 })
-        );
-        const ring = new THREE.Mesh(
-            new THREE.TorusGeometry(1.62, 0.018, 8, 96),
-            new THREE.MeshBasicMaterial({ color: 0x75d8d0, transparent: true, opacity: 0.8 })
-        );
-        const halo = new THREE.Mesh(
-            new THREE.TorusGeometry(2.08, 0.012, 8, 96),
-            new THREE.MeshBasicMaterial({ color: 0xd9f26b, transparent: true, opacity: 0.45 })
-        );
-        avatar.add(shell, visor, ring, halo);
-        scene.add(avatar);
-        scene.add(new THREE.AmbientLight(0x8ec8bc, 2.2));
-        const keyLight = new THREE.PointLight(0xd9f26b, 24, 12);
-        keyLight.position.set(3, 3, 4);
-        scene.add(keyLight);
-        camera.position.z = 5.6;
-
-        function resizeAvatar() {
-            const rect = canvas.getBoundingClientRect();
-            renderer.setSize(rect.width, rect.height, false);
-            camera.aspect = rect.width / rect.height;
-            camera.updateProjectionMatrix();
-        }
-        window.addEventListener('resize', resizeAvatar);
-        resizeAvatar();
-
-        function animate(time) {
-            const seconds = time * 0.001;
-            avatar.rotation.y = seconds * 0.22;
-            avatar.rotation.x = Math.sin(seconds * 0.7) * 0.08;
-            ring.rotation.z = seconds * 0.45;
-            halo.rotation.x = seconds * 0.28;
-            avatar.position.y = Math.sin(seconds * 1.2) * 0.08;
-            renderer.render(scene, camera);
-            requestAnimationFrame(animate);
-        }
-        requestAnimationFrame(animate);
-    </script>
 </body>
 </html>

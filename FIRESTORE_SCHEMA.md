@@ -175,41 +175,26 @@ When a user levels up, a notification is created:
 
 ---
 
+## Financial integration status in this workspace
+
+This section describes the local code snapshot, not the enterprise's revenue model,
+compute metrics, user entitlements, or settlement policy. The routed client currently
+keeps wallet and payout messaging out of the user interface. Historical wallet documents
+are not deleted or converted by this code.
+
+The local API snapshot has an authenticated, read-only wallet endpoint for the existing
+`users/{uid}/wallets/primary` document. It returns stored coin and ledger balance fields
+without creating or changing them. No stored wallet or withdrawal-request documents were
+deleted by these code changes; no production deployment was made.
+
+Pure ledger transition helpers are restored in `src/financial-ledger.ts`; they are not
+connected to Firestore writes or a payout provider in this workspace. The code does not
+yet connect client activity counters to the enterprise compute-metric source. Do not
+infer that this local integration gap defines enterprise policy. The supplied EVM
+example generated a transaction-looking hash without signing or broadcasting a
+transaction, so it cannot be used as evidence of a completed transfer.
+
 ## Firestore Security Rules
-
-## Financial ledger model
-
-Authoritative financial values are integer minor units. Clients may read their own wallet
-and withdrawal status, but only the backend may create or mutate financial records.
-
-### `/users/{uid}/wallets/primary`
-
-| Field | Type | Meaning |
-|---|---|---|
-| `availableEarningsMinor` | integer | Earned funds currently eligible for withdrawal or wagering |
-| `lockedEarningsMinor` | integer | Earned funds locked by a campaign or contest |
-| `escrowedWagersMinor` | integer | Wager commitments held outside available earnings |
-| `pendingWithdrawalMinor` | integer | Funds reserved by withdrawal requests awaiting payout |
-| `paidOutMinor` | integer | Lifetime confirmed payouts |
-| `updatedAt` | timestamp/string | Last backend mutation |
-
-Withdrawal reservation atomically decreases `availableEarningsMinor` and increases
-`pendingWithdrawalMinor`. Rejection reverses that reservation. Blockchain confirmation
-decreases `pendingWithdrawalMinor` and increases `paidOutMinor`.
-
-### `/withdrawal_requests/{requestId}`
-
-Requests use the state sequence `REQUESTED -> APPROVED -> PAYOUT_SUBMITTED -> CONFIRMED`.
-Rejection is terminal from `REQUESTED` or `UNDER_REVIEW`. Every transition must include
-the reviewer/operator identity, timestamps, and an external transaction hash when confirmed.
-The minimum withdrawal is 500 minor units (for a USD-denominated product, $5.00).
-
-### Escrow invariants
-
-Wager funds move from `availableEarningsMinor` to `escrowedWagersMinor` in a transaction.
-They are never simultaneously withdrawable. Settlement is idempotent and must reference
-a verified contest result or truth-registry event before distributing, refunding, or
-disputing the escrow.
 
 ```javascript
 rules_version = '2';

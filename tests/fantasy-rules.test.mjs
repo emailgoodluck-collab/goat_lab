@@ -55,7 +55,7 @@ test("rejects a captain who is not in the starting XI", () => {
     assert.equal(validateConfirmedSquad(squad, starters, "3-4-3", squad[1].id), "captain_must_start");
 });
 
-test("validates a season roster independently from a weekly starting XI", () => {
+test("validates the season roster independently from a weekly starting XI", () => {
     assert.equal(validateSeasonSquad(makeSquad()), null);
     assert.equal(validateSeasonSquad(makeSquad().slice(0, 14)), "invalid_squad_composition");
 });

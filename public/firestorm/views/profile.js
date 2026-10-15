@@ -1,144 +1,84 @@
 import { escapeHtml } from '../ui.js';
 
 export function renderProfileRoute(core) {
-    const walletBalance = core.getWalletBalance();
-    const withdrawable = core.getWithdrawableBalance();
-    const walletStatus = core.state.walletStatus;
-    const isDemoWallet = walletStatus === 'demo';
-    const isLiveWallet = walletStatus === 'ready';
-    const walletAmounts = core.getWalletDetailAmounts();
+    const wallet = core.state.wallet;
+    const hasCoins = Object.prototype.hasOwnProperty.call(wallet, 'coins')
+        && Number.isFinite(Number(wallet.coins))
+        && Number(wallet.coins) >= 0;
+    const coins = hasCoins
+        ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(wallet.coins))
+        : '—';
+    const accountId = core.state.currentUserId || core.state.guestId;
 
     return `
         <section class="route-grid route-grid--profile">
             <article class="route-panel route-panel--wide">
                 <div class="route-panel__head">
                     <div>
-                        <p class="eyebrow">Private profile</p>
+                        <p class="eyebrow">Manager profile</p>
                         <h2>Identity & account</h2>
                     </div>
-                    <span class="panel-badge">Local agent</span>
+                    <span class="panel-badge">Your settings</span>
                 </div>
 
                 <div class="profile-hero">
-                    <div class="profile-avatar profile-avatar--large">${escapeHtml(core.state.guestId.slice(0, 2).toUpperCase())}</div>
+                    <div class="profile-avatar profile-avatar--large">${escapeHtml(core.state.account.displayName.slice(0, 2).toUpperCase())}</div>
                     <div>
-                        <div class="profile-state">${escapeHtml(core.getKycSummary())}</div>
+                        <div class="profile-state">Fantasy manager</div>
                         <h3>${escapeHtml(core.state.account.displayName)}</h3>
-                        <p>${escapeHtml(core.state.guestId)} · ${escapeHtml(core.state.account.accountLock)}</p>
+                        <p>Account ID · ${escapeHtml(accountId)}</p>
                     </div>
                 </div>
 
-                <div class="profile-editor">
-                    <label><span>Display name</span><input type="text" value="${escapeHtml(core.state.account.displayName)}" data-action="profile-field" data-field="displayName" maxlength="48"></label>
-                    <label><span>Profile note</span><textarea data-action="profile-field" data-field="bio" maxlength="180" placeholder="A short line for your fantasy profile">${escapeHtml(core.state.account.bio)}</textarea></label>
-                </div>
+                <form class="profile-editor" data-action="profile-save">
+                    <label><span>Display name</span><input name="displayName" type="text" value="${escapeHtml(core.state.account.displayName)}" maxlength="48" required></label>
+                    <label><span>Profile note</span><textarea name="bio" maxlength="180" placeholder="A short line for your fantasy profile">${escapeHtml(core.state.account.bio)}</textarea></label>
+                    <label><span>Withdrawal network</span>
+                        <select name="payoutNetwork">
+                            <option value="" ${!core.state.account.payoutNetwork ? 'selected' : ''}>Choose a network</option>
+                            <option value="bnb-smart-chain-bep20-usdt" ${core.state.account.payoutNetwork === 'bnb-smart-chain-bep20-usdt' ? 'selected' : ''}>BNB Smart Chain · BEP-20 USDT</option>
+                        </select>
+                    </label>
+                    <label><span>Wallet address</span>
+                        <input name="payoutAddress" type="text" inputmode="text" autocomplete="off"
+                            value="${escapeHtml(core.state.account.payoutAddress)}" maxlength="42"
+                            pattern="0x[a-fA-F0-9]{40}" placeholder="0x…" aria-describedby="walletAddressHelp">
+                    </label>
+                    <p id="walletAddressHelp" class="panel-caption">Use a wallet address on the selected network. Never enter a recovery phrase or private key.</p>
+                    ${core.state.profileError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.profileError)}</p>` : ''}
+                    ${core.state.profileSaved ? '<p class="profile-save-status" role="status">Profile saved.</p>' : ''}
+                    <button type="submit" class="action-btn" ${!core.state.authenticated || core.state.profileSaving ? 'disabled' : ''}>
+                        ${core.state.profileSaving ? 'Saving…' : core.state.authenticated ? 'Save profile' : 'Sign in to save'}
+                    </button>
+                </form>
+                ${!core.state.authenticated ? '<p class="panel-caption">Sign in to save your profile and wallet address to your account.</p>' : ''}
 
                 <div class="metric-grid metric-grid--profile">
                     <div><span>Progression</span><strong>${core.getProgressionLabel()}</strong></div>
                     <div><span>Stars</span><strong>${'★'.repeat(Math.ceil(core.getProgressionPercent() / 10))}${'☆'.repeat(10 - Math.ceil(core.getProgressionPercent() / 10))}</strong></div>
-                    <div><span>Identity</span><strong>${escapeHtml(core.getKycSummary())}</strong></div>
-                    <div><span>Account lock</span><strong>Active</strong></div>
-                </div>
-
-                <div class="profile-actions">
-                    <button type="button" class="action-btn action-btn--ghost" data-action="open-kyc">Start KYC</button>
+                    <div><span>Account</span><strong>Active</strong></div>
                 </div>
             </article>
 
-            <aside class="route-stack">
-                <article class="route-panel">
-                    <div class="route-panel__head">
-                        <div>
-                            <p class="eyebrow">Wager wallet</p>
-                            <h2>Wallet balance</h2>
-                        </div>
-                        <button type="button" class="action-btn action-btn--ghost" data-action="refresh-wallet">Refresh</button>
-                    </div>
-
-                    <p class="wallet-status" role="status">${escapeHtml(core.getWalletStatusLabel())}</p>
-                    ${walletStatus === 'unavailable' ? '<p class="empty-state">Your balance is hidden until the wallet can be reached. Demo values are never shown as your real balance.</p>' : ''}
-                    <div class="wallet-card">
-                        <div>
-                            <span>${isDemoWallet ? 'Demo spendable coins' : 'Available earnings'}</span>
-                            <strong>${escapeHtml(core.getAvailableEarningsFormatted())}</strong>
-                        </div>
-                        <div>
-                            <span>${isDemoWallet ? 'Demo pending revenue' : 'Pending withdrawal'}</span>
-                            <strong>${escapeHtml(core.getPendingWithdrawalFormatted())}</strong>
-                        </div>
-                        <div>
-                            <span>${isDemoWallet ? 'Demo withdrawable' : 'Coins / withdrawable'}</span>
-                            <strong>${isDemoWallet ? withdrawable.toFixed(0) : isLiveWallet ? `${walletBalance.toFixed(0)} coins · not enabled` : '—'}</strong>
-                        </div>
-                    </div>
-
-                    ${isLiveWallet ? `
-                    <div class="identity-stack">
-                        <div class="identity-step"><span>•</span><div><strong>Locked earnings</strong><p>${escapeHtml(walletAmounts.locked)}</p></div></div>
-                        <div class="identity-step"><span>•</span><div><strong>Escrowed wagers</strong><p>${escapeHtml(walletAmounts.escrowed)}</p></div></div>
-                        <div class="identity-step"><span>•</span><div><strong>Paid out to date</strong><p>${escapeHtml(walletAmounts.paidOut)}</p></div></div>
-                    </div>` : ''}
-
-                    ${isDemoWallet ? `<div class="wallet-switch">
-                        <div>
-                            <strong>Local demo only</strong>
-                            <span>These controls change sample values in this browser, not real funds.</span>
-                        </div>
-                        <button type="button" class="action-btn action-btn--ghost" data-action="toggle-skip-mode" data-mode="true">Wait for revenue</button>
-                        <button type="button" class="action-btn action-btn--ghost" data-action="toggle-skip-mode" data-mode="false">Auto-credit now</button>
-                    </div>` : ''}
-                    <div class="profile-actions">
-                        ${isDemoWallet ? `
-                            <button type="button" class="action-btn" data-action="claim-revenue">Claim demo revenue</button>
-                            <button type="button" class="action-btn action-btn--ghost" data-action="request-withdrawal">Request demo withdrawal</button>
-                        ` : '<p>Claiming, wagering, and withdrawals are unavailable until real wallet transactions are connected.</p>'}
-                    </div>
-                </article>
-
-                <article class="route-panel">
-                    <div class="route-panel__head">
-                        <div>
-                            <p class="eyebrow">Identity control</p>
-                            <h2>Withdrawal gate</h2>
-                        </div>
-                    </div>
-
-                    <div class="identity-stack">
-                        <div class="identity-step">
-                            <span>1</span>
-                            <div>
-                                <strong>One account, one clearance</strong>
-                                <p>Duplicate-account controls belong to the identity service, not to game play.</p>
-                            </div>
-                        </div>
-                        <div class="identity-step">
-                            <span>2</span>
-                            <div>
-                                <strong>Universal document check</strong>
-                                <p>Driver’s license, passport, or government ID can be submitted for one-time review.</p>
-                            </div>
-                        </div>
-                        <div class="identity-step">
-                            <span>3</span>
-                            <div>
-                                <strong>Wallet routes</strong>
-                                <p>Saved assets and networks are visible only in this private account context.</p>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="wallet-addresses">
-                        ${core.state.account.wallets.length ? core.state.account.wallets.map((wallet) => `
-                            <div class="wallet-row">
-                                <input type="text" value="${escapeHtml(wallet.asset)}" aria-label="Asset" data-action="wallet-field" data-wallet-id="${escapeHtml(wallet.id)}" data-field="asset">
-                                <input type="text" value="${escapeHtml(wallet.network)}" aria-label="Network" data-action="wallet-field" data-wallet-id="${escapeHtml(wallet.id)}" data-field="network">
-                                <input type="text" value="${escapeHtml(wallet.address)}" placeholder="Wallet address" aria-label="Wallet address" data-action="wallet-field" data-wallet-id="${escapeHtml(wallet.id)}" data-field="address">
-                                <button type="button" class="action-btn action-btn--ghost" data-action="remove-wallet" data-wallet-id="${escapeHtml(wallet.id)}">Remove</button>
-                            </div>
-                        `).join('') : '<div class="empty-state">No wallet routes saved.</div>'}
-                    </div>
-                    <div class="profile-actions"><button type="button" class="action-btn action-btn--ghost" data-action="add-wallet">Add wallet route</button></div>
-                </article>
+            <aside class="claimed-earnings" aria-labelledby="claimedRevenueTitle">
+                <div>
+                    <p class="eyebrow">Goal Diggers wallet</p>
+                    <h2 id="claimedRevenueTitle">Coins & withdrawals</h2>
+                </div>
+                ${core.state.walletError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletError)}</p>` : ''}
+                <div class="claimed-balance">
+                    <span class="claimed-balance__label">Coin balance</span>
+                    <strong class="claimed-balance__value" data-value="${escapeHtml(coins)}" data-visible="false" data-coin-balance>••••</strong>
+                    <button type="button" class="claimed-balance__toggle" data-action="reveal-wallet-balance"
+                        aria-label="Reveal coin balance">Reveal</button>
+                </div>
+                <p class="panel-caption">Coins are game credits. A coin-to-dollar rate has not been configured, so claiming coins, wagering cash, and withdrawing are not available yet.</p>
+                <button type="button" class="action-btn" disabled aria-describedby="claimAvailability">Claim earnings</button>
+                <p id="claimAvailability" class="panel-caption">Claiming will be enabled when the conversion rate and ledger flow are implemented.</p>
+                <div class="withdrawal-guidance">
+                    <strong>Withdrawal guide</strong>
+                    <p>When requests are enabled, the minimum is $3 and each manager may request once per week. Requests cannot currently be submitted.</p>
+                </div>
             </aside>
         </section>
     `;

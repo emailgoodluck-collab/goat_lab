@@ -9,6 +9,10 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        sync: false
       - key: ALLOWED_ORIGINS
         sync: false
       - key: FIREBASE_CREDENTIALS

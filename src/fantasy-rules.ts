@@ -72,6 +72,7 @@ export function validateConfirmedSquad(
 ): string | null {
     const squadIssue = validateSeasonSquad(squad);
     if (squadIssue) return squadIssue;
+
     if (!STARTING_FORMATIONS.has(formation)) return "invalid_formation";
 
     const startingIds = new Set(startingPlayerIds);

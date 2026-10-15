@@ -2,9 +2,6 @@ import { escapeHtml } from '../ui.js';
 
 const ROOMS = [
     { id: 'banter-ground', label: 'Banter Ground', hint: 'Loose chat, reactions, and quick fire takes.' },
-    { id: 'draft-lab', label: 'Draft Lab', hint: 'Lineups, player calls, and squad locks.' },
-    { id: 'prediction-desk', label: 'Prediction Desk', hint: 'Forecasts, fixture reads, and result calls.' },
-    { id: 'club-rivals', label: 'Club Rivals', hint: 'Team-specific banter and rivalry heat.' },
 ];
 
 export function renderForumRoute(core) {
@@ -50,7 +47,7 @@ export function renderForumRoute(core) {
                 </div>
 
                 <form class="chat-form" data-action="forum-form">
-                    <input type="text" name="message" placeholder="Post banter, lineup ideas, or a match call" autocomplete="off">
+                    <input type="text" name="message" placeholder="Add to the Banter Ground conversation" autocomplete="off">
                     <button type="submit" class="action-btn">Send</button>
                     <button type="button" class="action-btn action-btn--ghost" data-action="clear-chat">Clear room</button>
                 </form>

@@ -3,9 +3,41 @@
         {
             "source": "functions",
             "codebase": "default",
-            "runtime": "nodejs20"
+            "runtime": "nodejs20",
+            "predeploy": [
+                "npm run build"
+            ]
         }
     ],
+    "emulators": {
+        "auth": {
+            "port": 9099
+        },
+        "firestore": {
+            "port": 8080
+        },
+        "functions": {
+            "port": 5001
+        },
+        "ui": {
+            "enabled": true
+        }
+    },
+    "auth": {
+        "authorizedDomains": [
+            "localhost",
+            "fantasy-edge-2hlqj.firebaseapp.com",
+            "fantasy-edge-2hlqj.web.app"
+        ],
+        "providers": {
+            "anonymous": true,
+            "emailPassword": true,
+            "googleSignIn": {
+                "oAuthBrandDisplayName": "Fantasy Edge",
+                "supportEmail": "support@fantasy-edge.app"
+            }
+        }
+    },
     "firestore": {
         "rules": "firestore.rules",
         "indexes": "firestore.indexes.json"
@@ -58,8 +90,8 @@
         "rewrites": [
             {
                 "source": "/api/**",
-                "run": {
-                    "serviceId": "fantasy-api",
+                "function": {
+                    "functionId": "api",
                     "region": "us-central1"
                 }
             },

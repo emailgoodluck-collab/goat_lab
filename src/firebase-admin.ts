@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { initializeApp, cert, applicationDefault, getApps, type App } from 'firebase-admin/app';
+import { initializeApp, cert, applicationDefault, getApps, App } from 'firebase-admin/app';
 import { getFirestore, Firestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 
@@ -9,15 +9,6 @@ let firestoreInstance: Firestore | null = null;
 let firebaseAdminApp: App | null = null;
 let authVerificationOnly = false;
 
-/**
- * Initialize Firebase Admin SDK.
- *
- * Credential resolution order:
- * 1. FIREBASE_CREDENTIALS as raw JSON
- * 2. FIREBASE_CREDENTIALS as a file path
- * 3. GOOGLE_APPLICATION_CREDENTIALS as a file path
- * 4. Common local fallback files (user home, repo root)
- */
 export function initializeFirebase(): Firestore {
     if (firestoreInstance) {
         return firestoreInstance;
@@ -40,6 +31,21 @@ export function initializeFirebase(): Firestore {
     }
 }
 
+function getEmulatorProjectId(): string {
+    const configuredProjectId = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT;
+    if (configuredProjectId?.trim()) return configuredProjectId.trim();
+
+    const firebaseConfig = process.env.FIREBASE_CONFIG?.trim();
+    if (firebaseConfig) {
+        const parsed = JSON.parse(firebaseConfig) as { projectId?: unknown };
+        if (typeof parsed.projectId === "string" && parsed.projectId.trim()) {
+            return parsed.projectId.trim();
+        }
+    }
+
+    throw new Error("Firebase emulator project ID is not configured.");
+}
+
 export function getFirestoreDb(): Firestore {
     if (!firestoreInstance) {
         return initializeFirebase();
@@ -60,6 +66,13 @@ function getFirebaseAdminApp(): App {
         return existingApp;
     }
 
+    if (process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+        const projectId = getEmulatorProjectId();
+        firebaseAdminApp = initializeApp({ projectId });
+        console.log(`Firebase emulators initialized for ${projectId}`);
+        return firebaseAdminApp;
+    }
+
     const { credentialsJson, source } = resolveFirebaseCredentials();
     if (credentialsJson) {
         firebaseAdminApp = initializeApp({ credential: cert(JSON.parse(credentialsJson)) });
@@ -68,7 +81,7 @@ function getFirebaseAdminApp(): App {
     }
 
     if (process.env.FIREBASE_AUTH_VERIFY_ONLY?.trim().toLowerCase() === 'true') {
-        const projectId = getConfiguredProjectId();
+        const projectId = getEmulatorProjectId();
         firebaseAdminApp = initializeApp({ projectId });
         authVerificationOnly = true;
         console.log(`Firebase ID-token verification initialized for ${projectId} without admin credentials.`);
@@ -78,21 +91,6 @@ function getFirebaseAdminApp(): App {
     firebaseAdminApp = initializeApp({ credential: applicationDefault() });
     console.log(`Firebase Admin initialized from ${source}`);
     return firebaseAdminApp;
-}
-
-function getConfiguredProjectId(): string {
-    const projectId = process.env.GCLOUD_PROJECT?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim();
-    if (projectId) return projectId;
-
-    const firebaseConfig = process.env.FIREBASE_CONFIG?.trim();
-    if (firebaseConfig) {
-        const parsed = JSON.parse(firebaseConfig) as { projectId?: unknown };
-        if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
-            return parsed.projectId.trim();
-        }
-    }
-
-    throw new Error('Firebase project ID is required for auth-verification-only mode.');
 }
 
 function resolveFirebaseCredentials(): { credentialsJson?: string; source: string } {
