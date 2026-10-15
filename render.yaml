@@ -1,8 +1,11 @@
 services:
   - type: web
     name: fantasy-api
+    repo: https://github.com/emailgoodluck-collab/goat_lab.git
+    branch: main
     runtime: docker
     plan: free
+    autoDeploy: true
     dockerfilePath: ./Dockerfile.express
     dockerContext: .
     healthCheckPath: /health/live
