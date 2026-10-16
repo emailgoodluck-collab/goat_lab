@@ -5,7 +5,26 @@ import {
     completeWithdrawal,
     releaseWithdrawal,
     reserveWithdrawal,
+    type EarningsLedger,
 } from "./financial-ledger.js";
+
+const earningsLedgerSchema = z.object({
+    availableEarningsMinor: z.number().int().nonnegative(),
+    lockedEarningsMinor: z.number().int().nonnegative(),
+    escrowedWagersMinor: z.number().int().nonnegative(),
+    pendingWithdrawalMinor: z.number().int().nonnegative(),
+    paidOutMinor: z.number().int().nonnegative(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    currencyExponent: z.number().int().min(0).max(6),
+});
+
+function readEarningsLedger(value: unknown): EarningsLedger {
+    const parsed = earningsLedgerSchema.safeParse(value);
+    if (!parsed.success) {
+        throw new Error("wallet_ledger_invalid");
+    }
+    return parsed.data;
+}
 
 const withdrawalRequestSchema = z.object({
     amountMinor: z.number().int().positive().max(100_000_000),
@@ -51,6 +70,9 @@ function mapLedgerError(error: unknown): { status: number; error: string } {
     if (message === "pending_withdrawal_balance_mismatch") {
         return { status: 409, error: "wallet_state_mismatch" };
     }
+    if (message === "wallet_ledger_invalid") {
+        return { status: 409, error: "wallet_ledger_invalid" };
+    }
     return { status: 500, error: "financial_ledger_error" };
 }
 
@@ -94,7 +116,7 @@ export function createWithdrawalRouter(): Router {
             await db.runTransaction(async (transaction) => {
                 const walletSnapshot = await transaction.get(walletRef);
                 const balances = reserveWithdrawal(
-                    (walletSnapshot.data() || {}) as Record<string, unknown>,
+                    readEarningsLedger(walletSnapshot.data()),
                     parsed.data.amountMinor,
                 );
                 record = {
@@ -150,7 +172,7 @@ export function createWithdrawalRouter(): Router {
         try {
             await db.runTransaction(async (transaction) => {
                 const walletSnapshot = await transaction.get(walletRef);
-                const walletData = (walletSnapshot.data() || {}) as Record<string, unknown>;
+                const walletData = readEarningsLedger(walletSnapshot.data());
                 if (parsed.data.decision === "REJECTED") {
                     transaction.set(walletRef, {
                         ...releaseWithdrawal(walletData, request.amountMinor),
@@ -234,7 +256,7 @@ export function createWithdrawalRouter(): Router {
                 const walletSnapshot = await transaction.get(walletRef);
                 transaction.set(walletRef, {
                     ...completeWithdrawal(
-                        (walletSnapshot.data() || {}) as Record<string, unknown>,
+                        readEarningsLedger(walletSnapshot.data()),
                         request.amountMinor,
                     ),
                     updatedAt: now,
