@@ -4,9 +4,9 @@ Firebase Hosting serves the live Firestorm SPA, and the fantasy API is hosted on
 
 ## API implementation
 
-- `src/server.ts` exports the Express application for Cloud Functions and still supports the local server.
-- `functions/index.js` exposes the API in the `us-central1` region.
-- `firebase.json` routes `/api/**` to that function before the SPA fallback.
+- `src/server.ts` is the Express API used by the Render Docker service and local development.
+- `functions/index.js` is retained for local Firebase Functions emulation; no production Cloud Function is deployed.
+- Browser requests use the Render API base from `public/api-config.js`. Firebase Hosting serves static application files and does not rewrite `/api/**` to an undeployed function.
 - The routed fantasy app opens on a game-space gallery. Destination pages use an in-app icon dock; the Goal Diggers legal/footer block is shown only on the gallery/home route.
 - Goal Diggers fantasy players, drafted squads, and confirmed gameweek picks are stored in PostgreSQL by `src/fantasy-sql.ts`; their schema is in `database/fantasy-schema.sql`.
 - Season squad locks are keyed by `FANTASY_SEASON_KEY` (defaults to `2026/27`); set it when configuring a different season so managers can register a fresh squad without overwriting prior season locks.
