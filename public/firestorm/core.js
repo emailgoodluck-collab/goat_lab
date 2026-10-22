@@ -9,7 +9,6 @@ import {
 } from './guest-squad-state.js?v=20261014-guest-draft-3';
 
 const API_BASE = String(window.__FANTASY_API_BASE__ || '/api').replace(/\/+$/, '');
-const FIREBASE_PROFILE_API_PATHS = new Set(['/fantasy/me/profile', '/fantasy/managers']);
 const POSITION_ORDER = { GK: 1, DEF: 2, MID: 3, FW: 4 };
 const SQUAD_POSITION_LIMITS = { GK: 2, DEF: 5, MID: 5, FW: 3 };
 
@@ -1417,10 +1416,7 @@ async function authenticatedRequest(path, options = {}) {
         });
     }
 
-    const requestUrl = FIREBASE_PROFILE_API_PATHS.has(path)
-        ? `/api${path}`
-        : `${API_BASE}${path}`;
-    return fetch(requestUrl, {
+    return fetch(`${API_BASE}${path}`, {
         ...options,
         headers: {
             ...(options.headers || {}),
