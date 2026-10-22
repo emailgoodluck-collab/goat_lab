@@ -4,6 +4,7 @@ import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
     completeWithdrawal,
     parseEarningsLedger,
+    releaseWithdrawal,
     reserveWithdrawal,
 } from "./financial-ledger.js";
 
@@ -42,7 +43,7 @@ function getReviewerId(req: Request): string {
 
 function mapLedgerError(error: unknown): { status: number; error: string } {
     const message = error instanceof Error ? error.message : "";
-    if (message === "withdrawal_minimum_not_met" || message === "below_minimum_withdrawal") {
+    if (message === "withdrawal_minimum_not_met") {
         return { status: 400, error: "withdrawal_minimum_not_met" };
     }
     if (message === "insufficient_available_earnings") {
