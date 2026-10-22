@@ -1,9 +1,11 @@
 # Stage 1: Build the TypeScript application
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package*.json tsconfig.json ./
 RUN npm ci
 COPY src/ ./src
+COPY scripts/ ./scripts
+COPY vite.firestorm.config.js ./vite.firestorm.config.js
 COPY index.html ./index.html
 COPY forum.html ./forum.html
 COPY predictions.html ./predictions.html
@@ -12,7 +14,7 @@ COPY public/ ./public
 RUN npm run build
 
 # Stage 2: Run the production-ready server
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./
