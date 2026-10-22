@@ -85,8 +85,7 @@ test("serves the Floodlights design system across the Goal Diggers platform", ()
   assert.match(forumCore, /forumReplyLoadingIds:\s*new Set\(\)/);
   assert.match(forumCore, /async function postChat\(text\)/);
   assert.match(forumCore, /authenticatedRequest\('\/fantasy\/managers'\)/);
-  assert.match(forumCore, /FIREBASE_PROFILE_API_PATHS/);
-  assert.match(forumCore, /`\/api\$\{path\}`/);
+  assert.match(forumCore, /fetch\(`\$\{API_BASE\}\$\{path\}`/);
   assert.match(forumCore, /async function refreshForum\(includeManagers = true\)/);
   assert.match(forumCore, /return true;/);
   assert.match(fantasyServer, /room:\s*z\.literal\("banter-ground"\)/);
