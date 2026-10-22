@@ -19,6 +19,14 @@ test("financial status and retired payout routes are not exposed", async () => {
     assert.equal(historyResponse.status, 401, "historical gameweeks must require an authenticated user");
     const historicalScoresResponse = await fetch(`${baseUrl}/api/fantasy/history/5/scores`);
     assert.equal(historicalScoresResponse.status, 401, "historical scores must require an authenticated user");
+    const historicalManagersResponse = await fetch(`${baseUrl}/api/fantasy/history/5/managers`);
+    assert.equal(historicalManagersResponse.status, 401, "historical manager standings must require an authenticated user");
+    const profileResponse = await fetch(`${baseUrl}/api/fantasy/me/profile`);
+    assert.equal(profileResponse.status, 401, "profile data must require an authenticated user");
+    const profileSaveResponse = await fetch(`${baseUrl}/api/fantasy/me/profile`, { method: "PUT" });
+    assert.equal(profileSaveResponse.status, 401, "profile updates must require an authenticated user");
+    const managersResponse = await fetch(`${baseUrl}/api/fantasy/managers`);
+    assert.equal(managersResponse.status, 401, "the manager directory must require an authenticated user");
 
     for (const route of [
       "/api/fantasy/yield/status",

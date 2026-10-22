@@ -5,7 +5,17 @@ import { renderProfileRoute } from "../public/firestorm/views/profile.js";
 test("shows wallet rules honestly and lets managers save profile and payout details", () => {
   const html = renderProfileRoute({
     state: {
-      wallet: { coins: 1250 },
+      wallet: {
+        coins: 1250,
+        conversionPreview: {
+          available: true,
+          usdtAmount: "12.50",
+          minimumWithdrawalCredits: 1000,
+          minimumWithdrawalUsdt: "10.00",
+          eligibleForWithdrawal: true,
+          withdrawalsEnabled: false,
+        },
+      },
       walletExists: true,
       walletError: "",
       profileError: "",
@@ -26,10 +36,11 @@ test("shows wallet rules honestly and lets managers save profile and payout deta
     getProgressionPercent: () => 0,
   });
 
-  assert.match(html, /Coins are game credits/);
-  assert.match(html, /coin-to-dollar rate has not been configured/);
-  assert.match(html, /minimum is \$3 and each manager may request once per week/);
+  assert.match(html, /12\.50 USDT estimated at the server-set rate/);
+  assert.match(html, /game credits are not a USDT balance/);
+  assert.match(html, /1,000 credits \(10\.00 USDT\)/);
   assert.match(html, /Requests cannot currently be submitted/);
+  assert.match(html, /<button type="button" class="action-btn" disabled/);
   assert.match(html, /data-action="profile-save"/);
   assert.match(html, /name="displayName"/);
   assert.match(html, /name="payoutAddress"/);

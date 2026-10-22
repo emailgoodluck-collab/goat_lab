@@ -70,6 +70,13 @@ export interface ArchivedPlayerScore {
     totalPoints: number;
 }
 
+export interface ArchivedManagerScore {
+    userId: string;
+    managerRank: number;
+    weeklyPoints: number;
+    cumulativePoints: number;
+}
+
 export interface FantasyForumPost {
     id: string;
     authorId: string;
@@ -762,6 +769,67 @@ export async function getArchivedGameweekScores(gameweek: number): Promise<Archi
     return result.rows.map((row) => ({
         fplPlayerId: row.fpl_player_id,
         totalPoints: row.total_points,
+    }));
+}
+
+export async function getArchivedManagerGameweekScores(gameweek: number): Promise<ArchivedManagerScore[]> {
+    const result = await getPool().query<{
+        user_id: string;
+        manager_rank: number;
+        weekly_points: number;
+        cumulative_points: number;
+    }>(
+        `WITH numeric_picks AS (
+            SELECT user_id,
+                   CASE WHEN gameweek_key ~ '^[1-9][0-9]{0,2}$'
+                        THEN gameweek_key::integer END AS gameweek,
+                   starting_player_ids, captain_id
+            FROM fantasy_gameweek_picks
+            WHERE status = 'confirmed'
+              AND gameweek_key ~ '^[1-9][0-9]{0,2}$'
+         ),
+         manager_week_scores AS (
+            SELECT pick.user_id, pick.gameweek,
+                   SUM(score.total_points + CASE WHEN pick.captain_id = starter.player_id THEN score.total_points ELSE 0 END)::integer
+                       AS weekly_points
+            FROM numeric_picks pick
+            CROSS JOIN LATERAL unnest(pick.starting_player_ids) AS starter(player_id)
+            JOIN fantasy_players player ON player.id = starter.player_id
+            JOIN fpl_gameweek_player_scores score
+              ON score.fpl_player_id = player.fpl_player_id
+             AND score.gameweek = pick.gameweek
+            GROUP BY pick.user_id, pick.gameweek, pick.starting_player_ids, pick.captain_id
+            HAVING cardinality(pick.starting_player_ids) = 11
+               AND COUNT(DISTINCT starter.player_id) = 11
+               AND COUNT(score.fpl_player_id) = 11
+               AND BOOL_OR(pick.captain_id = starter.player_id)
+         ),
+         cumulative_scores AS (
+            SELECT user_id, SUM(weekly_points)::integer AS cumulative_points
+            FROM manager_week_scores
+            WHERE gameweek <= $1
+            GROUP BY user_id
+         ),
+         selected_week AS (
+            SELECT user_id, weekly_points
+            FROM manager_week_scores
+            WHERE gameweek = $1
+         )
+         SELECT selected.user_id,
+                DENSE_RANK() OVER (ORDER BY selected.weekly_points DESC)::integer AS manager_rank,
+                selected.weekly_points,
+                cumulative.cumulative_points
+         FROM selected_week selected
+         JOIN cumulative_scores cumulative USING (user_id)
+         ORDER BY selected.weekly_points DESC, selected.user_id`,
+        [gameweek],
+    );
+
+    return result.rows.map((row) => ({
+        userId: row.user_id,
+        managerRank: row.manager_rank,
+        weeklyPoints: row.weekly_points,
+        cumulativePoints: row.cumulative_points,
     }));
 }
 

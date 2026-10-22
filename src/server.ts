@@ -12,6 +12,7 @@ import {
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
 import { syncPlayersToSql } from "./fpl-sync.js";
+import { previewGameCreditConversion } from "./conversion-policy.js";
 import {
     clearFantasySquad,
     confirmFantasySquad,
@@ -23,6 +24,7 @@ import {
     createFantasyForumReply,
     draftFantasyPlayer,
     getArchivedGameweekScores,
+    getArchivedManagerGameweekScores,
     getFantasyChallenge,
     getFantasySquad,
     getFantasyUserDisplayNames,
@@ -784,6 +786,7 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
                 .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
                 .map((field) => [field, storedWallet[field]]),
         );
+        wallet.conversionPreview = previewGameCreditConversion(storedWallet.coins);
 
         return res.status(200).json({ success: true, exists: true, wallet });
     } catch (err) {
@@ -840,7 +843,6 @@ app.put('/api/fantasy/me/profile', async (req: Request, res: Response) => {
             payoutNetwork: parsed.data.payoutNetwork,
             updatedAt: new Date().toISOString(),
         }, { merge: true });
-        await upsertFantasyUserProfile(userId, parsed.data.displayName);
         return res.status(200).json({ success: true, profile: parsed.data });
     } catch (err) {
         console.error('/api/fantasy/me/profile PUT error:', err);
@@ -853,8 +855,29 @@ app.get('/api/fantasy/managers', async (req: Request, res: Response) => {
     if (!userId) return;
 
     try {
-        const { users: authUsers } = await getFirebaseAdminAuth().listUsers(1000);
-        const profileNames = await getFantasyUserDisplayNames(authUsers.map((manager) => manager.uid));
+        const authUsers = [];
+        let pageToken: string | undefined;
+        do {
+            const page = await getFirebaseAdminAuth().listUsers(1000, pageToken);
+            authUsers.push(...page.users.filter((manager) => !manager.disabled));
+            pageToken = page.pageToken;
+        } while (pageToken);
+
+        const firestore = getFirestoreDb();
+        const profileNames = new Map<string, string>();
+        for (let offset = 0; offset < authUsers.length; offset += 400) {
+            const userBatch = authUsers.slice(offset, offset + 400);
+            const profileSnapshots = await firestore.getAll(
+                ...userBatch.map((manager) => firestore.collection('users').doc(manager.uid)),
+            );
+            profileSnapshots.forEach((snapshot, index) => {
+                const displayName = snapshot.data()?.displayName;
+                if (typeof displayName === 'string' && displayName.trim()) {
+                    profileNames.set(userBatch[index].uid, displayName.trim().slice(0, 48));
+                }
+            });
+        }
+
         const managers = authUsers
             .map((manager) => ({
                 id: manager.uid,
@@ -940,6 +963,30 @@ app.get('/api/fantasy/history/:gameweek/scores', async (req: Request, res: Respo
     }
 });
 
+app.get('/api/fantasy/history/:gameweek/managers', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const gameweek = Number(req.params.gameweek);
+    if (!/^\d+$/.test(req.params.gameweek) || !Number.isSafeInteger(gameweek) || gameweek < 1) {
+        return res.status(400).json({ success: false, error: 'invalid_gameweek' });
+    }
+
+    try {
+        const scores = await getArchivedManagerGameweekScores(gameweek);
+        const namesById = await getFantasyUserDisplayNames(scores.map((score) => score.userId));
+        const rankings = scores.map((score) => ({
+            ...score,
+            name: namesById.get(score.userId) || 'Manager',
+        }));
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({ success: true, gameweek, rankings });
+    } catch (err) {
+        console.error(`/api/fantasy/history/${gameweek}/managers GET error:`, err);
+        return res.status(503).json({ success: false, error: 'fantasy_history_unavailable' });
+    }
+});
+
 app.get('/api/forum/posts', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
@@ -971,10 +1018,14 @@ app.post('/api/forum/posts', async (req: Request, res: Response) => {
     try {
         const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
         const savedNames = await getFantasyUserDisplayNames([userId]);
+        const storedProfile = await getFirestoreDb().collection('users').doc(userId).get();
+        const storedDisplayName = storedProfile.data()?.displayName;
         const claimedName = typeof claims?.name === 'string' && claims.name.trim()
             ? claims.name.trim().slice(0, 64)
             : 'Manager';
-        const authorName = savedNames.get(userId) || claimedName;
+        const authorName = typeof storedDisplayName === 'string' && storedDisplayName.trim()
+            ? storedDisplayName.trim().slice(0, 64)
+            : savedNames.get(userId) || claimedName;
         if (!savedNames.has(userId) && typeof claims?.name === 'string') {
             await upsertFantasyUserProfile(userId, authorName);
         }
@@ -1018,7 +1069,11 @@ app.post('/api/forum/posts/:postId/replies', async (req: Request, res: Response)
 
     try {
         const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
-        const authorName = typeof claims?.name === 'string' && claims.name.trim()
+        const storedProfile = await getFirestoreDb().collection('users').doc(userId).get();
+        const storedDisplayName = storedProfile.data()?.displayName;
+        const authorName = typeof storedDisplayName === 'string' && storedDisplayName.trim()
+            ? storedDisplayName.trim().slice(0, 64)
+            : typeof claims?.name === 'string' && claims.name.trim()
             ? claims.name.trim().slice(0, 64)
             : 'Manager';
         if (typeof claims?.name === 'string') await upsertFantasyUserProfile(userId, authorName);

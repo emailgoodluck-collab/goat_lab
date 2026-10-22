@@ -10,7 +10,7 @@
     "test": "npm run build && node --test tests/*.test.mjs",
     "db:migrate:fantasy": "node scripts/migrate-fantasy-db.mjs",
     "db:import:fpl-history": "npm run build && node scripts/import-fpl-history.mjs",
-    "lint": "eslint src/fantasy-rules.ts src/fantasy-sql.ts src/fantasy-scoring.ts src/fpl-sync.ts src/financial-ledger.ts src/server.ts",
+    "lint": "eslint src/fantasy-rules.ts src/fantasy-sql.ts src/fantasy-scoring.ts src/fpl-sync.ts src/financial-ledger.ts src/conversion-policy.ts src/server.ts",
     "start": "npm run db:migrate:fantasy && node dist/server.js",
     "dev": "node --loader ts-node/esm src/server.ts",
     "dev:firestorm": "node scripts/start-firestorm-dev.mjs",

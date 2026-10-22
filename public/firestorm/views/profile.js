@@ -8,6 +8,13 @@ export function renderProfileRoute(core) {
     const coins = hasCoins
         ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(wallet.coins))
         : '—';
+    const conversion = wallet.conversionPreview;
+    const conversionText = conversion?.available
+        ? `${conversion.usdtAmount} USDT estimated at the server-set rate (100 credits = 1 USDT).`
+        : 'A conversion estimate is unavailable for this wallet balance.';
+    const minimumText = conversion?.minimumWithdrawalCredits
+        ? `The configured minimum is ${Number(conversion.minimumWithdrawalCredits).toLocaleString()} credits (${conversion.minimumWithdrawalUsdt} USDT).`
+        : 'The configured withdrawal minimum is 1,000 credits (10.00 USDT).';
     const accountId = core.state.currentUserId || core.state.guestId;
 
     return `
@@ -72,12 +79,12 @@ export function renderProfileRoute(core) {
                     <button type="button" class="claimed-balance__toggle" data-action="reveal-wallet-balance"
                         aria-label="Reveal coin balance">Reveal</button>
                 </div>
-                <p class="panel-caption">Coins are game credits. A coin-to-dollar rate has not been configured, so claiming coins, wagering cash, and withdrawing are not available yet.</p>
+                <p class="panel-caption">${escapeHtml(conversionText)} This is an estimate only; game credits are not a USDT balance.</p>
                 <button type="button" class="action-btn" disabled aria-describedby="claimAvailability">Claim earnings</button>
-                <p id="claimAvailability" class="panel-caption">Claiming will be enabled when the conversion rate and ledger flow are implemented.</p>
+                <p id="claimAvailability" class="panel-caption">Claiming and withdrawals remain disabled until an authoritative ledger, atomic reservation, and approval workflow are implemented.</p>
                 <div class="withdrawal-guidance">
                     <strong>Withdrawal guide</strong>
-                    <p>When requests are enabled, the minimum is $3 and each manager may request once per week. Requests cannot currently be submitted.</p>
+                    <p>${escapeHtml(minimumText)} Requests will be limited to once per week when enabled. The estimate does not enable a payout. Requests cannot currently be submitted.</p>
                 </div>
             </aside>
         </section>

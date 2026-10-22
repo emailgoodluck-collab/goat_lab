@@ -9,6 +9,7 @@ import {
 } from './guest-squad-state.js?v=20261014-guest-draft-3';
 
 const API_BASE = String(window.__FANTASY_API_BASE__ || '/api').replace(/\/+$/, '');
+const FIREBASE_PROFILE_API_PATHS = new Set(['/fantasy/me/profile', '/fantasy/managers']);
 const POSITION_ORDER = { GK: 1, DEF: 2, MID: 3, FW: 4 };
 const SQUAD_POSITION_LIMITS = { GK: 2, DEF: 5, MID: 5, FW: 3 };
 
@@ -115,6 +116,8 @@ export function createFirestormCore() {
         archiveGameweeks: [],
         archiveSelectedGameweek: null,
         archiveScores: [],
+        archiveManagers: [],
+        archiveManagerError: '',
         archiveError: '',
         archiveLoading: false,
         challengeRequests: { incoming: [], outgoing: [] },
@@ -174,7 +177,7 @@ export function createFirestormCore() {
             const players = await loadRosterFromServer();
             if (!isCurrentRefresh()) return;
             state.players = players;
-            await loadAuthenticatedSquad(state, isCurrentRefresh);
+            await loadAuthenticatedSquad(state, getSelectedPlayers, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
             syncStartingIds();
             touchAccount();
@@ -246,9 +249,25 @@ export function createFirestormCore() {
         emit();
     }
 
+    async function loadArchivedManagerScores(gameweek) {
+        try {
+            const response = await authenticatedRequest(`/fantasy/history/${gameweek}/managers`);
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `fantasy_manager_history_${response.status}`);
+            state.archiveManagers = Array.isArray(payload.rankings) ? payload.rankings : [];
+            state.archiveManagerError = '';
+        } catch (error) {
+            state.archiveManagers = [];
+            state.archiveManagerError = error instanceof Error ? error.message : String(error);
+        }
+    }
+
     async function refreshHistory(gameweek = null) {
         state.archiveLoading = true;
         state.archiveError = '';
+        state.archiveScores = [];
+        state.archiveManagers = [];
+        state.archiveManagerError = '';
         emit();
         try {
             const response = await authenticatedRequest('/fantasy/history');
@@ -261,12 +280,17 @@ export function createFirestormCore() {
                 || null;
             state.archiveSelectedGameweek = selected?.gameweek ?? null;
             if (selected) {
-                const scoresResponse = await authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`);
+                const [scoresResponse] = await Promise.all([
+                    authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`),
+                    loadArchivedManagerScores(selected.gameweek),
+                ]);
                 const scoresPayload = await scoresResponse.json().catch(() => ({}));
                 if (!scoresResponse.ok) throw new Error(scoresPayload.error || `fantasy_history_${scoresResponse.status}`);
                 state.archiveScores = Array.isArray(scoresPayload.scores) ? scoresPayload.scores : [];
             } else {
                 state.archiveScores = [];
+                state.archiveManagers = [];
+                state.archiveManagerError = '';
             }
         } catch (error) {
             state.archiveError = error instanceof Error ? error.message : String(error);
@@ -281,14 +305,19 @@ export function createFirestormCore() {
         if (!selected || state.archiveLoading) return;
         state.archiveSelectedGameweek = selected.gameweek;
         state.archiveScores = [];
+        state.archiveManagers = [];
+        state.archiveManagerError = '';
         state.archiveError = '';
         state.archiveLoading = true;
         emit();
         try {
-            const response = await authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`);
-            const payload = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(payload.error || `fantasy_history_${response.status}`);
-            state.archiveScores = Array.isArray(payload.scores) ? payload.scores : [];
+            const [scoresResponse] = await Promise.all([
+                authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`),
+                loadArchivedManagerScores(selected.gameweek),
+            ]);
+            const scoresPayload = await scoresResponse.json().catch(() => ({}));
+            if (!scoresResponse.ok) throw new Error(scoresPayload.error || `fantasy_history_${scoresResponse.status}`);
+            state.archiveScores = Array.isArray(scoresPayload.scores) ? scoresPayload.scores : [];
         } catch (error) {
             state.archiveError = error instanceof Error ? error.message : String(error);
         } finally {
@@ -1388,7 +1417,10 @@ async function authenticatedRequest(path, options = {}) {
         });
     }
 
-    return fetch(`${API_BASE}${path}`, {
+    const requestUrl = FIREBASE_PROFILE_API_PATHS.has(path)
+        ? `/api${path}`
+        : `${API_BASE}${path}`;
+    return fetch(requestUrl, {
         ...options,
         headers: {
             ...(options.headers || {}),
@@ -1398,7 +1430,7 @@ async function authenticatedRequest(path, options = {}) {
     });
 }
 
-async function loadAuthenticatedSquad(state, isCurrentRefresh = () => true) {
+async function loadAuthenticatedSquad(state, getSelectedPlayers, isCurrentRefresh = () => true) {
     const user = await getFantasyUser();
     if (!user) {
         if (!isCurrentRefresh()) return;

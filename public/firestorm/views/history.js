@@ -1,7 +1,15 @@
 import { escapeHtml } from '../ui.js';
 
 export function renderHistoryRoute(core) {
-    const { archiveGameweeks, archiveSelectedGameweek, archiveScores, archiveError, archiveLoading } = core.state;
+    const {
+        archiveGameweeks,
+        archiveSelectedGameweek,
+        archiveScores,
+        archiveManagers = [],
+        archiveManagerError = '',
+        archiveError,
+        archiveLoading,
+    } = core.state;
     const selected = archiveGameweeks.find((item) => item.gameweek === archiveSelectedGameweek);
     const scores = [...archiveScores].sort((left, right) => right.totalPoints - left.totalPoints
         || left.fplPlayerId - right.fplPlayerId);
@@ -16,7 +24,7 @@ export function renderHistoryRoute(core) {
                     </div>
                     ${selected ? `<span class="panel-badge">${escapeHtml(selected.gameweekName)}</span>` : ''}
                 </div>
-                <p class="panel-caption">Official player points only. This archive does not contain historical Goal Diggers lineups, manager standings, challenges, or wagers.</p>
+                <p class="panel-caption">Manager scores use the confirmed starting XI saved for that numbered gameweek, with the captain counted twice. Cumulative points include only gameweeks with a complete saved lineup and official score archive.</p>
                 ${archiveGameweeks.length ? `
                     <div class="history-gameweeks" aria-label="Choose a gameweek">
                         ${archiveGameweeks.map((week) => `
@@ -49,6 +57,37 @@ export function renderHistoryRoute(core) {
                         `).join('')}
                     </div>
                 ` : ''}
+                <div class="route-panel__head history-manager-heading">
+                    <div>
+                        <p class="eyebrow">Manager performance</p>
+                        <h2>${selected ? escapeHtml(selected.gameweekName) : 'Gameweek standings'}</h2>
+                    </div>
+                    ${archiveManagers.length
+                        ? `<span class="panel-badge">${archiveManagers.length} managers</span>`
+                        : ''}
+                </div>
+                ${archiveManagerError
+                    ? `<div class="empty-state" role="alert">Manager performance could not be loaded: ${escapeHtml(archiveManagerError)}</div>`
+                    : ''}
+                ${!archiveLoading && !archiveManagerError && archiveManagers.length ? `
+                    <div class="table-board">
+                        ${[...archiveManagers]
+                            .sort((left, right) => left.managerRank - right.managerRank || right.weeklyPoints - left.weeklyPoints)
+                            .map((manager) => `
+                                <div class="table-row ${manager.userId === core.state.currentUserId ? 'is-selected' : ''}">
+                                    <span class="table-row__rank">#${manager.managerRank}</span>
+                                    <span class="table-row__player">
+                                        <strong>${escapeHtml(manager.name || 'Manager')}</strong>
+                                        <span>${manager.weeklyPoints} points this week</span>
+                                    </span>
+                                    <span class="table-row__meta"><strong>${manager.cumulativePoints} cumulative</strong></span>
+                                </div>
+                            `).join('')}
+                    </div>
+                ` : ''}
+                ${!archiveLoading && !archiveManagerError && !archiveManagers.length
+                    ? '<div class="empty-state">No complete manager lineup snapshot is archived for this gameweek. Historical totals are not inferred from today’s lineup.</div>'
+                    : ''}
             </article>
         </section>
     `;
