@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
     completeWithdrawal,
-    releaseWithdrawal,
+    parseEarningsLedger,
     reserveWithdrawal,
 } from "./financial-ledger.js";
 
@@ -42,7 +42,7 @@ function getReviewerId(req: Request): string {
 
 function mapLedgerError(error: unknown): { status: number; error: string } {
     const message = error instanceof Error ? error.message : "";
-    if (message === "withdrawal_minimum_not_met") {
+    if (message === "withdrawal_minimum_not_met" || message === "below_minimum_withdrawal") {
         return { status: 400, error: "withdrawal_minimum_not_met" };
     }
     if (message === "insufficient_available_earnings") {
@@ -94,7 +94,7 @@ export function createWithdrawalRouter(): Router {
             await db.runTransaction(async (transaction) => {
                 const walletSnapshot = await transaction.get(walletRef);
                 const balances = reserveWithdrawal(
-                    (walletSnapshot.data() || {}) as Record<string, unknown>,
+                    parseEarningsLedger(walletSnapshot.data() || {}),
                     parsed.data.amountMinor,
                 );
                 record = {
@@ -150,7 +150,7 @@ export function createWithdrawalRouter(): Router {
         try {
             await db.runTransaction(async (transaction) => {
                 const walletSnapshot = await transaction.get(walletRef);
-                const walletData = (walletSnapshot.data() || {}) as Record<string, unknown>;
+                const walletData = parseEarningsLedger(walletSnapshot.data() || {});
                 if (parsed.data.decision === "REJECTED") {
                     transaction.set(walletRef, {
                         ...releaseWithdrawal(walletData, request.amountMinor),
@@ -234,7 +234,7 @@ export function createWithdrawalRouter(): Router {
                 const walletSnapshot = await transaction.get(walletRef);
                 transaction.set(walletRef, {
                     ...completeWithdrawal(
-                        (walletSnapshot.data() || {}) as Record<string, unknown>,
+                        parseEarningsLedger(walletSnapshot.data() || {}),
                         request.amountMinor,
                     ),
                     updatedAt: now,

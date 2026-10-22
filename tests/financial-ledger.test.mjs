@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   allocateContestGrossPool,
   completeWithdrawal,
-  releaseWithdrawal,
+  parseEarningsLedger,
   reserveWithdrawal,
 } from "../dist/financial-ledger.js";
 
@@ -42,6 +42,18 @@ test("completed withdrawals move pending funds into paid-out totals", () => {
   });
 });
 
+test("parses persisted wallet data and rejects malformed ledger fields", () => {
+  assert.deepEqual(parseEarningsLedger(ledger), ledger);
+  assert.throws(() => parseEarningsLedger({}), /invalid_currency/);
+  assert.throws(
+    () => parseEarningsLedger({ ...ledger, availableEarningsMinor: "1250" }),
+    /invalid_availableEarningsMinor/,
+  );
+  assert.throws(
+    () => parseEarningsLedger({ ...ledger, pendingWithdrawalMinor: -1 }),
+    /invalid_pendingWithdrawalMinor/,
+  );
+});
 test("withdrawals reject invalid, below-minimum, and unfunded amounts", () => {
   assert.throws(() => reserveWithdrawal(ledger, 0), /invalid_amount/);
   assert.throws(() => reserveWithdrawal(ledger, 299), /below_minimum_withdrawal/);

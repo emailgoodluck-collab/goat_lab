@@ -97,6 +97,39 @@ function validateLedger(ledger: EarningsLedger): void {
     }
 }
 
+export function parseEarningsLedger(value: unknown): EarningsLedger {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("invalid_earnings_ledger");
+    }
+
+    const record = value as Record<string, unknown>;
+    if (typeof record.currency !== "string") {
+        throw new Error("invalid_currency");
+    }
+    if (typeof record.currencyExponent !== "number") {
+        throw new Error("invalid_currency_exponent");
+    }
+
+    const readAmount = (field: string): number => {
+        const amount = record[field];
+        if (typeof amount !== "number") {
+            throw new Error(`invalid_${field}`);
+        }
+        return amount;
+    };
+
+    const ledger: EarningsLedger = {
+        availableEarningsMinor: readAmount("availableEarningsMinor"),
+        lockedEarningsMinor: readAmount("lockedEarningsMinor"),
+        escrowedWagersMinor: readAmount("escrowedWagersMinor"),
+        pendingWithdrawalMinor: readAmount("pendingWithdrawalMinor"),
+        paidOutMinor: readAmount("paidOutMinor"),
+        currency: record.currency,
+        currencyExponent: record.currencyExponent,
+    };
+    validateLedger(ledger);
+    return ledger;
+}
 function validateAmount(amountMinor: number): void {
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
         throw new Error("invalid_amount");
