@@ -17,6 +17,13 @@ interface FplPlayer {
 interface FplBootstrapResponse {
     elements: FplPlayer[];
     teams: Array<{ id: number; name: string; short_name: string }>;
+    events?: unknown;
+}
+
+export interface NextGameweekDeadline {
+    gameweek: number;
+    name: string;
+    deadlineTime: string;
 }
 
 const POSITION_BY_ELEMENT: Record<number, string> = {
@@ -29,6 +36,48 @@ const POSITION_BY_ELEMENT: Record<number, string> = {
 function parseFplNumber(value: string): number {
     const parsed = Number.parseFloat(value);
     return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function parseNextGameweekDeadline(value: unknown): NextGameweekDeadline {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("FPL bootstrap response is missing events.");
+    }
+
+    const events = (value as { events?: unknown }).events;
+    if (!Array.isArray(events)) throw new Error("FPL bootstrap response is missing events.");
+
+    const nextEvent = events.find((event) =>
+        typeof event === "object"
+        && event !== null
+        && !Array.isArray(event)
+        && (event as Record<string, unknown>).is_next === true,
+    ) as Record<string, unknown> | undefined;
+    if (!nextEvent) throw new Error("FPL bootstrap response has no upcoming gameweek.");
+
+    const gameweek = nextEvent.id;
+    const name = nextEvent.name;
+    const deadlineTime = nextEvent.deadline_time;
+    if (!Number.isSafeInteger(gameweek) || (gameweek as number) <= 0) {
+        throw new Error("FPL upcoming gameweek has an invalid identifier.");
+    }
+    if (typeof deadlineTime !== "string" || !Number.isFinite(Date.parse(deadlineTime))) {
+        throw new Error("FPL upcoming gameweek has an invalid deadline.");
+    }
+
+    return {
+        gameweek: gameweek as number,
+        name: typeof name === "string" && name.trim() ? name.trim() : `Gameweek ${gameweek}`,
+        deadlineTime: new Date(deadlineTime).toISOString(),
+    };
+}
+
+export async function getNextGameweekDeadline(): Promise<NextGameweekDeadline> {
+    const response = await fetch("https://fantasy.premierleague.com/api/bootstrap-static/", {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`FPL API returned HTTP ${response.status}.`);
+    return parseNextGameweekDeadline(await response.json());
 }
 
 export async function syncPlayersToSql(): Promise<{ synced: number; updated: number; errors: string[] }> {

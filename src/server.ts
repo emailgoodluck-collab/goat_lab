@@ -14,7 +14,7 @@ import {
     resolveChallengeScore,
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
-import { syncPlayersToSql } from "./fpl-sync.js";
+import { getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
 import { AUTHORITATIVE_CONVERSION_POLICY, previewGameCreditConversion } from "./conversion-policy.js";
 import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
 import {
@@ -290,18 +290,35 @@ app.get("/api/runtime-config", (_req: Request, res: Response) => {
     });
 });
 
-app.get("/api/fantasy/season-status", (_req: Request, res: Response) => {
+app.get("/api/fantasy/season-status", async (_req: Request, res: Response) => {
     const deadline = process.env.FANTASY_GAMEWEEK_LOCK?.trim() || "";
-    const fallback = new Date();
-    fallback.setHours(18, 30, 0, 0);
-    const daysUntilFriday = (5 - fallback.getDay() + 7) % 7 || 7;
-    fallback.setDate(fallback.getDate() + daysUntilFriday);
+    const currentSeason = process.env.FANTASY_SEASON_LABEL?.trim() || "2026/27";
+    if (deadline) {
+        const configuredDeadline = Date.parse(deadline);
+        if (!Number.isFinite(configuredDeadline)) {
+            console.error("FANTASY_GAMEWEEK_LOCK is not a valid date.");
+            return res.status(503).json({ success: false, error: "invalid_configured_gameweek_lock" });
+        }
+        return res.json({
+            currentSeason,
+            nextLockAt: new Date(configuredDeadline).toISOString(),
+            source: "configured",
+        });
+    }
 
-    return res.json({
-        currentSeason: process.env.FANTASY_SEASON_LABEL?.trim() || "2026/27",
-        nextLockAt: deadline || fallback.toISOString(),
-        source: deadline ? "configured" : "server_fallback",
-    });
+    try {
+        const nextGameweek = await getNextGameweekDeadline();
+        return res.json({
+            currentSeason,
+            gameweek: nextGameweek.gameweek,
+            gameweekName: nextGameweek.name,
+            nextLockAt: nextGameweek.deadlineTime,
+            source: "official_fpl",
+        });
+    } catch (error) {
+        console.error("Official gameweek deadline could not be loaded:", error);
+        return res.status(503).json({ success: false, error: "gameweek_deadline_unavailable" });
+    }
 });
 
 const launchEmailSchema = z.object({ email: z.string().email().max(254) });
