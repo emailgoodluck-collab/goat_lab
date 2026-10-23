@@ -1,3 +1,5 @@
+import { convertGameCreditsToUsdMinor } from "./conversion-policy.js";
+
 export type LedgerType = "USER_VAULT" | "PLATFORM_REVENUE";
 
 export interface EarningsLedger {
@@ -8,6 +10,12 @@ export interface EarningsLedger {
     paidOutMinor: number;
     currency: string;
     currencyExponent: number;
+}
+
+export interface FundedCoinWallet extends Partial<EarningsLedger> {
+    coins?: number;
+    fundedCoins?: number;
+    [key: string]: unknown;
 }
 
 export interface LedgerEntry {
@@ -130,6 +138,7 @@ export function parseEarningsLedger(value: unknown): EarningsLedger {
     validateLedger(ledger);
     return ledger;
 }
+
 function validateAmount(amountMinor: number): void {
     if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
         throw new Error("invalid_amount");
@@ -158,6 +167,69 @@ export function reserveWithdrawal(ledger: EarningsLedger, amountMinor: number): 
         ...ledger,
         availableEarningsMinor: ledger.availableEarningsMinor - amountMinor,
         pendingWithdrawalMinor: addMinorUnits(ledger.pendingWithdrawalMinor, amountMinor),
+    };
+}
+
+export function creditFundedCoins(wallet: FundedCoinWallet, amountMinor: number): FundedCoinWallet {
+    validateAmount(amountMinor);
+    const coins = wallet.coins ?? 0;
+    const fundedCoins = wallet.fundedCoins ?? 0;
+    if (!Number.isSafeInteger(coins) || coins < 0) throw new Error("invalid_coin_balance");
+    if (!Number.isSafeInteger(fundedCoins) || fundedCoins < 0) throw new Error("invalid_funded_coin_balance");
+    const ledger = parseEarningsLedger({
+        availableEarningsMinor: wallet.availableEarningsMinor ?? 0,
+        lockedEarningsMinor: wallet.lockedEarningsMinor ?? 0,
+        escrowedWagersMinor: wallet.escrowedWagersMinor ?? 0,
+        pendingWithdrawalMinor: wallet.pendingWithdrawalMinor ?? 0,
+        paidOutMinor: wallet.paidOutMinor ?? 0,
+        currency: wallet.currency ?? "USD",
+        currencyExponent: wallet.currencyExponent ?? 2,
+    });
+    return {
+        ...wallet,
+        coins: addMinorUnits(coins, amountMinor),
+        fundedCoins: addMinorUnits(fundedCoins, amountMinor),
+        ...ledger,
+    };
+}
+
+export function convertFundedCoins(
+    wallet: FundedCoinWallet,
+    amountCoins: number,
+): { wallet: FundedCoinWallet; ledger: EarningsLedger; amountMinor: number } {
+    validateAmount(amountCoins);
+    const coins = wallet.coins;
+    const fundedCoins = wallet.fundedCoins;
+    if (!Number.isSafeInteger(coins) || (coins ?? -1) < 0) throw new Error("invalid_coin_balance");
+    if (!Number.isSafeInteger(fundedCoins) || (fundedCoins ?? -1) < 0) {
+        throw new Error("invalid_funded_coin_balance");
+    }
+    if ((fundedCoins ?? 0) < amountCoins) throw new Error("insufficient_funded_coins");
+    if ((coins ?? 0) < amountCoins) throw new Error("insufficient_coin_balance");
+
+    const ledger = parseEarningsLedger({
+        availableEarningsMinor: wallet.availableEarningsMinor ?? 0,
+        lockedEarningsMinor: wallet.lockedEarningsMinor ?? 0,
+        escrowedWagersMinor: wallet.escrowedWagersMinor ?? 0,
+        pendingWithdrawalMinor: wallet.pendingWithdrawalMinor ?? 0,
+        paidOutMinor: wallet.paidOutMinor ?? 0,
+        currency: wallet.currency ?? "USD",
+        currencyExponent: wallet.currencyExponent ?? 2,
+    });
+    return {
+        wallet: {
+            ...wallet,
+            coins: (coins ?? 0) - amountCoins,
+            fundedCoins: (fundedCoins ?? 0) - amountCoins,
+        },
+        ledger: {
+            ...ledger,
+            availableEarningsMinor: addMinorUnits(
+                ledger.availableEarningsMinor,
+                convertGameCreditsToUsdMinor(amountCoins),
+            ),
+        },
+        amountMinor: convertGameCreditsToUsdMinor(amountCoins),
     };
 }
 

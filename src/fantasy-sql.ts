@@ -133,6 +133,17 @@ export interface ChallengeAcceptance {
     targetLineup: ConfirmedChallengePick[];
 }
 
+export interface FantasyUserProgress {
+    xp: number;
+    trustScore: number;
+    arcade: {
+        score: number;
+        streak: number;
+        round: number;
+        answers: Record<string, { choiceId: string; correct: boolean; answeredAt: string }>;
+    };
+}
+
 interface ForumPostRow extends QueryResultRow {
     id: string;
     author_id: string;
@@ -220,6 +231,112 @@ function getPool(): Pool {
         console.error("Idle Goal Diggers SQL connection error:", error);
     });
     return pool;
+}
+
+const DEFAULT_USER_PROGRESS: FantasyUserProgress = {
+    xp: 0,
+    trustScore: 28,
+    arcade: { score: 0, streak: 0, round: 1, answers: {} },
+};
+
+function mapUserProgress(row: {
+    xp: number;
+    trust_score: string | number;
+    arcade_state: FantasyUserProgress["arcade"];
+} | undefined): FantasyUserProgress {
+    if (!row) return structuredClone(DEFAULT_USER_PROGRESS);
+    return {
+        xp: Number(row.xp),
+        trustScore: Number(row.trust_score),
+        arcade: row.arcade_state,
+    };
+}
+
+export async function getFantasyUserProgress(userId: string): Promise<FantasyUserProgress> {
+    const result = await getPool().query<{
+        xp: number;
+        trust_score: string | number;
+        arcade_state: FantasyUserProgress["arcade"];
+    }>(
+        `SELECT xp, trust_score, arcade_state
+         FROM fantasy_user_progress
+         WHERE user_id = $1`,
+        [userId],
+    );
+    return mapUserProgress(result.rows[0]);
+}
+
+export async function saveFantasyUserProgress(
+    userId: string,
+    progress: FantasyUserProgress,
+): Promise<FantasyUserProgress> {
+    const result = await getPool().query<{
+        xp: number;
+        trust_score: string | number;
+        arcade_state: FantasyUserProgress["arcade"];
+    }>(
+        `INSERT INTO fantasy_user_progress (user_id, xp, trust_score, arcade_state)
+         VALUES ($1, $2, $3, $4::jsonb)
+         ON CONFLICT (user_id) DO UPDATE SET
+             xp = GREATEST(fantasy_user_progress.xp, EXCLUDED.xp),
+             trust_score = GREATEST(fantasy_user_progress.trust_score, EXCLUDED.trust_score),
+             arcade_state = EXCLUDED.arcade_state,
+             updated_at = now()
+         RETURNING xp, trust_score, arcade_state`,
+        [userId, progress.xp, progress.trustScore, JSON.stringify(progress.arcade)],
+    );
+    return mapUserProgress(result.rows[0]);
+}
+
+export async function importFantasyGuestProgress(
+    userId: string,
+    guestId: string,
+    progress: FantasyUserProgress,
+): Promise<{ imported: boolean; progress: FantasyUserProgress }> {
+    return inTransaction(async (client) => {
+        const imported = await client.query(
+            `INSERT INTO fantasy_user_progress_imports (user_id, guest_id)
+             VALUES ($1, $2)
+             ON CONFLICT DO NOTHING
+             RETURNING guest_id`,
+            [userId, guestId],
+        );
+        if (imported.rowCount === 0) {
+            const existing = await client.query<{
+                xp: number;
+                trust_score: string | number;
+                arcade_state: FantasyUserProgress["arcade"];
+            }>(
+                `SELECT xp, trust_score, arcade_state
+                 FROM fantasy_user_progress
+                 WHERE user_id = $1`,
+                [userId],
+            );
+            return { imported: false, progress: mapUserProgress(existing.rows[0]) };
+        }
+
+        const result = await client.query<{
+            xp: number;
+            trust_score: string | number;
+            arcade_state: FantasyUserProgress["arcade"];
+        }>(
+            `INSERT INTO fantasy_user_progress (user_id, xp, trust_score, arcade_state)
+             VALUES ($1, $2, $3, $4::jsonb)
+             ON CONFLICT (user_id) DO UPDATE SET
+                 xp = GREATEST(fantasy_user_progress.xp, EXCLUDED.xp),
+                 trust_score = GREATEST(fantasy_user_progress.trust_score, EXCLUDED.trust_score),
+                 arcade_state = CASE
+                     WHEN COALESCE((EXCLUDED.arcade_state->>'score')::integer, 0)
+                         >= COALESCE((fantasy_user_progress.arcade_state->>'score')::integer, 0)
+                     THEN EXCLUDED.arcade_state
+                     ELSE fantasy_user_progress.arcade_state
+                 END,
+                 updated_at = now()
+             RETURNING xp, trust_score, arcade_state`,
+            [userId, progress.xp, progress.trustScore, JSON.stringify(progress.arcade)],
+        );
+        return { imported: true, progress: mapUserProgress(result.rows[0]) };
+    });
 }
 
 async function inTransaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {

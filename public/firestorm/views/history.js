@@ -86,7 +86,7 @@ export function renderHistoryRoute(core) {
                     </div>
                 ` : ''}
                 ${!archiveLoading && !archiveManagerError && !archiveManagers.length
-                    ? '<div class="empty-state">No complete manager lineup snapshot is archived for this gameweek. Historical totals are not inferred from today’s lineup.</div>'
+                    ? '<div class="empty-state">No manager scores are available for this gameweek.</div>'
                     : ''}
             </article>
         </section>

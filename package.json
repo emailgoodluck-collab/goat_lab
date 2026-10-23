@@ -39,13 +39,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kCavema/goat_lab.git"
+    "url": "git+https://github.com/emailgoodluck-collab/goat_lab.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/kCavema/goat_lab/issues"
+    "url": "https://github.com/emailgoodluck-collab/goat_lab/issues"
   },
-  "homepage": "https://github.com/kCavema/goat_lab#readme"
+  "homepage": "https://github.com/emailgoodluck-collab/goat_lab#readme"
 }

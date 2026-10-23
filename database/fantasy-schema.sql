@@ -101,6 +101,21 @@ CREATE TABLE IF NOT EXISTS fantasy_user_profiles (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS fantasy_user_progress (
+    user_id text PRIMARY KEY,
+    xp integer NOT NULL DEFAULT 0 CHECK (xp >= 0),
+    trust_score numeric(5, 2) NOT NULL DEFAULT 28 CHECK (trust_score >= 0 AND trust_score <= 100),
+    arcade_state jsonb NOT NULL DEFAULT '{"score":0,"streak":0,"round":1,"answers":{}}'::jsonb,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fantasy_user_progress_imports (
+    user_id text NOT NULL,
+    guest_id text NOT NULL,
+    imported_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, guest_id)
+);
+
 CREATE TABLE IF NOT EXISTS fantasy_challenges (
     id text PRIMARY KEY,
     challenger_uid text NOT NULL,

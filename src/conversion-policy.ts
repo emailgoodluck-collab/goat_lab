@@ -13,6 +13,23 @@ export const AUTHORITATIVE_CONVERSION_POLICY = Object.freeze({
 
 const USDT_BASE_UNITS_PER_CREDIT =
     USDT_BASE_UNITS_PER_TOKEN / BigInt(AUTHORITATIVE_CONVERSION_POLICY.creditsPerUsdt);
+const USD_MINOR_PER_TOKEN = 10 ** 2;
+
+export function convertGameCreditsToUsdMinor(gameCredits: unknown): number {
+    if (
+        typeof gameCredits !== "number" ||
+        !Number.isSafeInteger(gameCredits) ||
+        gameCredits <= 0
+    ) {
+        throw new Error("invalid_game_credits");
+    }
+    if (USD_MINOR_PER_TOKEN % AUTHORITATIVE_CONVERSION_POLICY.creditsPerUsdt !== 0) {
+        throw new Error("conversion_rate_not_representable_in_usd_minor_units");
+    }
+    const minorUnits = gameCredits * (USD_MINOR_PER_TOKEN / AUTHORITATIVE_CONVERSION_POLICY.creditsPerUsdt);
+    if (!Number.isSafeInteger(minorUnits)) throw new Error("conversion_amount_overflow");
+    return minorUnits;
+}
 
 export interface ConversionPreview {
     available: boolean;

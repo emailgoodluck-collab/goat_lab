@@ -6,6 +6,7 @@ export interface FplEvent {
     is_current: boolean;
     is_next?: boolean;
     finished: boolean;
+    deadline_time?: string;
 }
 
 export function selectRecentCompletedGameweeks(events: FplEvent[], count = 5): FplEvent[] {
@@ -44,6 +45,13 @@ export interface FantasyLeaderboard {
     gameweekName: string;
     isFinal: boolean;
     rankings: ManagerGameweekScore[];
+}
+
+export interface MonthlyManagerScore {
+    userId: string;
+    managerRank: number;
+    totalPoints: number;
+    gameweeksPlayed: number;
 }
 
 export interface ChallengeScoreResult {
@@ -113,6 +121,47 @@ export function rankManagerGameweekScores(
         previousPoints = score.weeklyPoints;
         return { ...score, managerRank: previousRank };
     });
+}
+
+export function rankMonthlyManagerScores(
+    gameweeks: Array<Array<{ userId: string; weeklyPoints: number }>>,
+): MonthlyManagerScore[] {
+    const totals = new Map<string, { totalPoints: number; gameweeksPlayed: number }>();
+    for (const gameweek of gameweeks) {
+        for (const score of gameweek) {
+            const current = totals.get(score.userId) || { totalPoints: 0, gameweeksPlayed: 0 };
+            const totalPoints = current.totalPoints + score.weeklyPoints;
+            if (!Number.isSafeInteger(totalPoints)) throw new Error("Monthly manager score overflow.");
+            totals.set(score.userId, {
+                totalPoints,
+                gameweeksPlayed: current.gameweeksPlayed + 1,
+            });
+        }
+    }
+
+    const sorted = Array.from(totals, ([userId, score]) => ({ userId, ...score }))
+        .sort((left, right) => right.totalPoints - left.totalPoints || left.userId.localeCompare(right.userId));
+    let previousPoints: number | null = null;
+    let previousRank = 0;
+    return sorted.map((score, index) => {
+        if (score.totalPoints !== previousPoints) previousRank = index + 1;
+        previousPoints = score.totalPoints;
+        return { ...score, managerRank: previousRank };
+    });
+}
+
+export function selectFantasyMonthGameweeks(events: FplEvent[], referenceDate = new Date()): FplEvent[] {
+    const year = referenceDate.getUTCFullYear();
+    const month = referenceDate.getUTCMonth();
+    return events
+        .filter((event) => {
+            if (!event.deadline_time) return false;
+            const deadline = new Date(event.deadline_time);
+            return Number.isFinite(deadline.getTime())
+                && deadline.getUTCFullYear() === year
+                && deadline.getUTCMonth() === month;
+        })
+        .sort((left, right) => left.id - right.id);
 }
 
 export function resolveChallengeScore(
@@ -218,6 +267,14 @@ export async function getChallengeGameweek(): Promise<FplEvent> {
     );
     if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
     return selectChallengeGameweek(bootstrap.events);
+}
+
+export async function getFantasyCurrentMonthGameweeks(referenceDate = new Date()): Promise<FplEvent[]> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    return selectFantasyMonthGameweeks(bootstrap.events, referenceDate);
 }
 
 export async function getCurrentFantasyGameweek(): Promise<FplEvent> {

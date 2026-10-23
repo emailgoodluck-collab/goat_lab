@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderProfileRoute } from "../public/firestorm/views/profile.js";
 
-test("shows wallet rules honestly and lets managers save profile and payout details", () => {
+test("shows a concise coin estimate and lets managers save payout details", () => {
   const html = renderProfileRoute({
     state: {
       wallet: {
         coins: 1250,
+        fundedCoins: 1250,
+        availableEarningsMinor: 300,
         conversionPreview: {
           available: true,
           usdtAmount: "12.50",
@@ -36,16 +38,15 @@ test("shows wallet rules honestly and lets managers save profile and payout deta
     getProgressionPercent: () => 0,
   });
 
-  assert.match(html, /12\.50 USDT estimated at the server-set rate/);
-  assert.match(html, /game credits are not a USDT balance/);
-  assert.match(html, /1,000 credits \(10\.00 USDT\)/);
-  assert.match(html, /Requests cannot currently be submitted/);
-  assert.match(html, /<button type="button" class="action-btn" disabled/);
+  assert.match(html, /Funded balance: 1,250 credits · 12\.50 USDT available for conversion/);
+  assert.match(html, /Available earnings: \$3\.00 USD/);
+  assert.match(html, /data-action="convert-funded-coins"/);
+  assert.doesNotMatch(html, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(html, /data-action="profile-save"/);
   assert.match(html, /name="displayName"/);
   assert.match(html, /name="payoutAddress"/);
   assert.match(html, /BNB Smart Chain · BEP-20 USDT/);
   assert.match(html, /data-action="reveal-wallet-balance"/);
-  assert.doesNotMatch(html, /read-only legacy wallet record|not a payout promise/);
+  assert.doesNotMatch(html, /Requests cannot currently be submitted|estimate does not enable a payout/);
   assert.match(html, /data-value="1,250"/);
 });
