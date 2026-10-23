@@ -4,8 +4,10 @@ import {
   calculateManagerGameweekScores,
   calculateChallengeLineupPoints,
   rankManagerGameweekScores,
+  rankMonthlyManagerScores,
   resolveChallengeScore,
   selectChallengeGameweek,
+  selectFantasyMonthGameweeks,
   selectRecentCompletedGameweeks,
 } from "../dist/fantasy-scoring.js";
 
@@ -49,6 +51,38 @@ test("assigns equal points the same competition rank", () => {
     { userId: "manager-b", weeklyPoints: 9, managerRank: 1 },
     { userId: "manager-c", weeklyPoints: 4, managerRank: 3 },
   ]);
+});
+
+test("aggregates monthly manager points across scored gameweeks with dense ranking", () => {
+  assert.deepEqual(rankMonthlyManagerScores([
+    [
+      { userId: "manager-a", weeklyPoints: 50 },
+      { userId: "manager-b", weeklyPoints: 45 },
+    ],
+    [
+      { userId: "manager-a", weeklyPoints: 5 },
+      { userId: "manager-b", weeklyPoints: 10 },
+      { userId: "manager-c", weeklyPoints: 60 },
+    ],
+  ]), [
+    { userId: "manager-c", managerRank: 1, totalPoints: 60, gameweeksPlayed: 1 },
+    { userId: "manager-a", managerRank: 2, totalPoints: 55, gameweeksPlayed: 2 },
+    { userId: "manager-b", managerRank: 2, totalPoints: 55, gameweeksPlayed: 2 },
+  ]);
+});
+
+test("selects monthly competition gameweeks by official UTC deadline", () => {
+  const events = [
+    { id: 3, name: "Gameweek 3", is_current: false, finished: true, deadline_time: "2026-10-01T00:00:00Z" },
+    { id: 2, name: "Gameweek 2", is_current: false, finished: true, deadline_time: "2026-09-30T23:59:00Z" },
+    { id: 4, name: "Gameweek 4", is_current: false, finished: false, deadline_time: "invalid-date" },
+    { id: 5, name: "Gameweek 5", is_current: false, finished: false },
+  ];
+
+  assert.deepEqual(
+    selectFantasyMonthGameweeks(events, new Date("2026-10-15T12:00:00Z")).map(({ id }) => id),
+    [3],
+  );
 });
 
 test("rejects missing official points instead of silently publishing an incomplete score", () => {

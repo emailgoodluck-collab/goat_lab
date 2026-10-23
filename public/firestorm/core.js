@@ -50,6 +50,8 @@ const DEFAULT_ACCOUNT = {
 };
 
 const DEFAULT_WALLET = {
+    coins: 0,
+    fundedCoins: 0,
     availableYieldUnits: 0,
     pendingYieldUnits: 0,
     claimedYieldUnits: 0,
@@ -121,15 +123,22 @@ export function createFirestormCore() {
         archiveLoading: false,
         challengeRequests: { incoming: [], outgoing: [] },
         challengeError: '',
+        challengeStandings: { weekly: null, monthly: null },
+        challengeStandingsError: '',
         walletError: '',
+        walletConversionError: '',
+        walletConversionMessage: '',
+        walletConverting: false,
         walletExists: false,
         profileError: '',
         profileSaving: false,
         profileSaved: false,
+        progressionError: '',
+        progressionLoaded: false,
         currentUserId: null,
         arcade: normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE)),
         account: normalizeAccount(loadJson(LS_KEYS.account, DEFAULT_ACCOUNT)),
-        wallet: normalizeWallet(loadJson(LS_KEYS.wallet, DEFAULT_WALLET)),
+        wallet: normalizeWallet(DEFAULT_WALLET),
         game: normalizeGameState(DEFAULT_GAME),
         authenticated: false,
         gameweekPick: null,
@@ -146,6 +155,7 @@ export function createFirestormCore() {
 
     const listeners = new Set();
     let refreshGeneration = 0;
+    let progressionSaveQueue = Promise.resolve();
 
     function emit() {
         listeners.forEach((listener) => listener(state));
@@ -167,11 +177,21 @@ export function createFirestormCore() {
             if (!isCurrentRefresh()) return;
             state.authenticated = Boolean(user);
             state.currentUserId = user?.uid || null;
-            if (!user) clearAccountSquadState(state);
+            state.progressionLoaded = false;
+            state.progressionError = '';
+            if (!user) {
+                clearAccountSquadState(state);
+                state.account = normalizeAccount(loadJson(LS_KEYS.account, DEFAULT_ACCOUNT));
+                state.arcade = normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE));
+                state.wallet = normalizeWallet(DEFAULT_WALLET);
+                state.walletExists = false;
+            }
             emit();
             await loadAuthenticatedWallet(state, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
             if (user) await loadAuthenticatedProfile(state, isCurrentRefresh);
+            if (!isCurrentRefresh()) return;
+            if (user) await loadAuthenticatedProgress(state, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
             const players = await loadRosterFromServer();
             if (!isCurrentRefresh()) return;
@@ -1029,6 +1049,8 @@ export function createFirestormCore() {
 
     async function refreshChallenges() {
         state.challengeError = '';
+        state.challengeStandingsError = '';
+        state.challengeStandings = { weekly: null, monthly: null };
         try {
             const response = await authenticatedRequest('/fantasy/challenges');
             const payload = await response.json().catch(() => ({}));
@@ -1039,6 +1061,22 @@ export function createFirestormCore() {
             };
         } catch (error) {
             state.challengeError = error instanceof Error ? error.message : String(error);
+        }
+        try {
+            const response = await authenticatedRequest('/fantasy/competitions/standings');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `competition_standings_${response.status}`);
+            if (!payload.weekly || !payload.monthly
+                || !Array.isArray(payload.weekly.rankings)
+                || !Array.isArray(payload.monthly.rankings)) {
+                throw new Error('competition_standings_response_invalid');
+            }
+            state.challengeStandings = {
+                weekly: payload.weekly,
+                monthly: payload.monthly,
+            };
+        } catch (error) {
+            state.challengeStandingsError = error instanceof Error ? error.message : String(error);
         }
         emit();
     }
@@ -1182,6 +1220,46 @@ export function createFirestormCore() {
         }
     }
 
+    async function convertFundedCoins() {
+        if (!state.authenticated || state.walletConverting) return false;
+        const coinsToConvert = Number(state.wallet.fundedCoins ?? 0);
+        const minimum = Number(state.wallet.conversionPreview?.minimumWithdrawalCredits ?? 1000);
+        if (!Number.isSafeInteger(coinsToConvert) || coinsToConvert < minimum) {
+            state.walletConversionError = `At least ${minimum} funded credits are required to convert.`;
+            state.walletConversionMessage = '';
+            emit();
+            return false;
+        }
+
+        state.walletConverting = true;
+        state.walletConversionError = '';
+        state.walletConversionMessage = '';
+        emit();
+        try {
+            const response = await authenticatedRequest('/fantasy/me/convert-coins', {
+                method: 'POST',
+                body: JSON.stringify({
+                    coinsToConvert,
+                    idempotencyKey: globalThis.crypto.randomUUID(),
+                }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `coin_conversion_${response.status}`);
+            const walletResponse = await authenticatedRequest('/fantasy/me/wallet');
+            const walletPayload = await walletResponse.json().catch(() => ({}));
+            if (!walletResponse.ok) throw new Error(walletPayload.error || `wallet_${walletResponse.status}`);
+            state.wallet = normalizeWallet(walletPayload.wallet || DEFAULT_WALLET);
+            state.walletConversionMessage = `${payload.conversion.amountMinor} cents were converted to available earnings.`;
+            return true;
+        } catch (error) {
+            state.walletConversionError = error instanceof Error ? error.message : String(error);
+            return false;
+        } finally {
+            state.walletConverting = false;
+            emit();
+        }
+    }
+
     function getTopPlayers(count = 10) {
         return [...state.players]
             .sort((a, b) => {
@@ -1247,7 +1325,7 @@ export function createFirestormCore() {
             nexus: {
                 title: 'The Nexus',
                 eyebrow: 'Challenge & Fantasy',
-                description: 'FIFA-style draft cards, matchup simulation, and the growth radar.',
+                description: 'Build your squad, challenge managers, and track your growth.',
             },
             profile: {
                 title: 'User Profile',
@@ -1295,12 +1373,57 @@ export function createFirestormCore() {
     }
 
     function saveArcade() {
+        if (state.authenticated) {
+            void persistAuthenticatedProgress();
+            return;
+        }
         localStorage.setItem(LS_KEYS.arcade, JSON.stringify(state.arcade));
     }
 
     function saveAccount() {
+        if (state.authenticated) {
+            void persistAuthenticatedProgress();
+            return;
+        }
         const { payoutAddress, payoutNetwork, ...localAccount } = state.account;
         localStorage.setItem(LS_KEYS.account, JSON.stringify(localAccount));
+    }
+
+    function persistAuthenticatedProgress() {
+        if (!state.authenticated || !state.progressionLoaded) return Promise.resolve();
+        const progress = {
+            xp: state.account.xp,
+            trustScore: state.account.trustScore,
+            arcade: JSON.parse(JSON.stringify(state.arcade)),
+        };
+        progressionSaveQueue = progressionSaveQueue.then(async () => {
+            const response = await authenticatedRequest('/fantasy/me/progression', {
+                method: 'PUT',
+                body: JSON.stringify(progress),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(payload.error || `fantasy_progression_save_${response.status}`);
+            }
+            const saved = payload.progress;
+            if (state.account.xp === progress.xp) {
+                state.account.xp = Math.max(state.account.xp, Number(saved?.xp) || 0);
+                state.account.level = Math.floor(state.account.xp / 100) + 1;
+            }
+            if (state.account.trustScore === progress.trustScore) {
+                state.account.trustScore = Math.max(state.account.trustScore, Number(saved?.trustScore) || 0);
+            }
+            if (JSON.stringify(state.arcade) === JSON.stringify(progress.arcade)) {
+                state.arcade = normalizeArcade(saved?.arcade);
+            }
+            state.progressionError = '';
+            emit();
+        }).catch((error) => {
+            state.progressionError = error instanceof Error ? error.message : String(error);
+            console.error('Fantasy account progression could not be saved:', error);
+            emit();
+        });
+        return progressionSaveQueue;
     }
 
     function saveWallet() {
@@ -1353,6 +1476,7 @@ export function createFirestormCore() {
         loadForumReplies,
         replyToPost,
         refreshChallenges,
+        convertFundedCoins,
         createChallenge,
         respondToChallenge,
         togglePlayer,
@@ -1528,6 +1652,16 @@ function normalizeWallet(value) {
     };
     return {
         ...existing,
+        coins: Number.isSafeInteger(Number(existing.coins)) && Number(existing.coins) >= 0
+            ? Number(existing.coins)
+            : 0,
+        fundedCoins: Number.isSafeInteger(Number(existing.fundedCoins)) && Number(existing.fundedCoins) >= 0
+            ? Number(existing.fundedCoins)
+            : 0,
+        availableEarningsMinor: Number.isSafeInteger(Number(existing.availableEarningsMinor))
+            && Number(existing.availableEarningsMinor) >= 0
+            ? Number(existing.availableEarningsMinor)
+            : 0,
         availableYieldUnits: normalizeUnits(existing.availableYieldUnits),
         pendingYieldUnits: normalizeUnits(existing.pendingYieldUnits),
         claimedYieldUnits: normalizeUnits(existing.claimedYieldUnits),
@@ -1552,11 +1686,74 @@ async function loadAuthenticatedProfile(state, isCurrentRefresh = () => true) {
     }
 }
 
+async function loadAuthenticatedProgress(state, isCurrentRefresh = () => true) {
+    state.progressionError = '';
+    const guestProgress = {
+        xp: Math.max(0, Number(state.account.xp) || 0),
+        trustScore: clamp(Number(state.account.trustScore ?? DEFAULT_ACCOUNT.trustScore), 0, 100),
+        arcade: normalizeArcade(state.arcade),
+    };
+    const hasGuestProgress = guestProgress.xp > 0
+        || guestProgress.trustScore > DEFAULT_ACCOUNT.trustScore
+        || guestProgress.arcade.score > 0
+        || guestProgress.arcade.streak > 0
+        || Object.keys(guestProgress.arcade.answers).length > 0;
+    const userId = state.currentUserId;
+    const migrationKey = userId ? `firestorm.progressImported.${userId}.${state.guestId}` : '';
+
+    try {
+        if (userId && hasGuestProgress && !localStorage.getItem(migrationKey)) {
+            const shouldImport = window.confirm(
+                `This browser has ${guestProgress.xp} XP and local Arcade progress. Import it into this signed-in account? Existing account progress will be preserved.`,
+            );
+            if (!isCurrentRefresh()) return;
+            if (shouldImport) {
+                const importResponse = await authenticatedRequest('/fantasy/me/progression/import', {
+                    method: 'POST',
+                    body: JSON.stringify({ guestId: state.guestId, progress: guestProgress }),
+                });
+                const importPayload = await importResponse.json().catch(() => ({}));
+                if (!importResponse.ok) {
+                    throw new Error(importPayload.error || `progress_import_${importResponse.status}`);
+                }
+            }
+            localStorage.setItem(migrationKey, shouldImport ? 'imported' : 'declined');
+        }
+
+        const response = await authenticatedRequest('/fantasy/me/progression');
+        const payload = await response.json().catch(() => ({}));
+        if (!isCurrentRefresh()) return;
+        if (!response.ok) throw new Error(payload.error || `fantasy_progression_${response.status}`);
+        applyAuthenticatedProgress(state, payload.progress);
+        state.progressionLoaded = true;
+    } catch (error) {
+        if (!isCurrentRefresh()) return;
+        state.progressionError = error instanceof Error ? error.message : String(error);
+        console.error('Fantasy account progression could not be loaded:', error);
+    }
+}
+
+function applyAuthenticatedProgress(state, progress) {
+    if (!progress || typeof progress !== 'object') {
+        throw new Error('The account progression response is invalid.');
+    }
+    const xp = Math.max(0, Number(progress.xp) || 0);
+    state.account = normalizeAccount({
+        ...state.account,
+        xp,
+        trustScore: progress.trustScore,
+        level: Math.floor(xp / 100) + 1,
+    });
+    state.arcade = normalizeArcade(progress.arcade);
+}
+
 async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
     const user = await getFantasyUser();
     if (!user) return;
 
     if (!isCurrentRefresh()) return;
+    state.wallet = normalizeWallet(DEFAULT_WALLET);
+    state.walletExists = false;
     state.walletError = '';
     try {
         const response = await authenticatedRequest('/fantasy/me/wallet');
@@ -1564,9 +1761,7 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
         if (!isCurrentRefresh()) return;
         if (!response.ok) throw new Error(payload.error || `wallet_${response.status}`);
         state.walletExists = payload.exists === true;
-        if (payload.wallet && typeof payload.wallet === 'object') {
-            state.wallet = normalizeWallet({ ...state.wallet, ...payload.wallet });
-        }
+        state.wallet = normalizeWallet(payload.wallet || DEFAULT_WALLET);
     } catch (error) {
         if (isCurrentRefresh()) {
             state.walletError = error instanceof Error ? error.message : String(error);

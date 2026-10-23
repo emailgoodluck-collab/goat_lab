@@ -8,13 +8,20 @@ export function renderProfileRoute(core) {
     const coins = hasCoins
         ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(wallet.coins))
         : '—';
+    const fundedCoins = Number.isSafeInteger(Number(wallet.fundedCoins)) && Number(wallet.fundedCoins) >= 0
+        ? Number(wallet.fundedCoins)
+        : 0;
+    const availableEarnings = Number.isSafeInteger(Number(wallet.availableEarningsMinor))
+        && Number(wallet.availableEarningsMinor) >= 0
+        ? (Number(wallet.availableEarningsMinor) / 100).toFixed(2)
+        : '0.00';
     const conversion = wallet.conversionPreview;
     const conversionText = conversion?.available
-        ? `${conversion.usdtAmount} USDT estimated at the server-set rate (100 credits = 1 USDT).`
-        : 'A conversion estimate is unavailable for this wallet balance.';
-    const minimumText = conversion?.minimumWithdrawalCredits
-        ? `The configured minimum is ${Number(conversion.minimumWithdrawalCredits).toLocaleString()} credits (${conversion.minimumWithdrawalUsdt} USDT).`
-        : 'The configured withdrawal minimum is 1,000 credits (10.00 USDT).';
+        ? `Funded balance: ${fundedCoins.toLocaleString()} credits · ${conversion.usdtAmount} USDT available for conversion.`
+        : 'Funded balance is unavailable for conversion.';
+    const canConvert = core.state.authenticated
+        && fundedCoins >= Number(conversion?.minimumWithdrawalCredits || 1000)
+        && !core.state.walletConverting;
     const accountId = core.state.currentUserId || core.state.guestId;
 
     return `
@@ -40,19 +47,20 @@ export function renderProfileRoute(core) {
                 <form class="profile-editor" data-action="profile-save">
                     <label><span>Display name</span><input name="displayName" type="text" value="${escapeHtml(core.state.account.displayName)}" maxlength="48" required></label>
                     <label><span>Profile note</span><textarea name="bio" maxlength="180" placeholder="A short line for your fantasy profile">${escapeHtml(core.state.account.bio)}</textarea></label>
-                    <label><span>Withdrawal network</span>
+                    <label><span>Payout network</span>
                         <select name="payoutNetwork">
                             <option value="" ${!core.state.account.payoutNetwork ? 'selected' : ''}>Choose a network</option>
                             <option value="bnb-smart-chain-bep20-usdt" ${core.state.account.payoutNetwork === 'bnb-smart-chain-bep20-usdt' ? 'selected' : ''}>BNB Smart Chain · BEP-20 USDT</option>
                         </select>
                     </label>
-                    <label><span>Wallet address</span>
+                    <label><span>Payout wallet address</span>
                         <input name="payoutAddress" type="text" inputmode="text" autocomplete="off"
                             value="${escapeHtml(core.state.account.payoutAddress)}" maxlength="42"
                             pattern="0x[a-fA-F0-9]{40}" placeholder="0x…" aria-describedby="walletAddressHelp">
                     </label>
-                    <p id="walletAddressHelp" class="panel-caption">Use a wallet address on the selected network. Never enter a recovery phrase or private key.</p>
+                    <p id="walletAddressHelp" class="panel-caption">Use an address on the selected network. Never share your recovery phrase or private key.</p>
                     ${core.state.profileError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.profileError)}</p>` : ''}
+                    ${core.state.progressionError ? `<p class="forum-error" role="alert">Progress could not be synced: ${escapeHtml(core.state.progressionError)}</p>` : ''}
                     ${core.state.profileSaved ? '<p class="profile-save-status" role="status">Profile saved.</p>' : ''}
                     <button type="submit" class="action-btn" ${!core.state.authenticated || core.state.profileSaving ? 'disabled' : ''}>
                         ${core.state.profileSaving ? 'Saving…' : core.state.authenticated ? 'Save profile' : 'Sign in to save'}
@@ -70,7 +78,7 @@ export function renderProfileRoute(core) {
             <aside class="claimed-earnings" aria-labelledby="claimedRevenueTitle">
                 <div>
                     <p class="eyebrow">Goal Diggers wallet</p>
-                    <h2 id="claimedRevenueTitle">Coins & withdrawals</h2>
+                    <h2 id="claimedRevenueTitle">Coins</h2>
                 </div>
                 ${core.state.walletError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletError)}</p>` : ''}
                 <div class="claimed-balance">
@@ -79,13 +87,14 @@ export function renderProfileRoute(core) {
                     <button type="button" class="claimed-balance__toggle" data-action="reveal-wallet-balance"
                         aria-label="Reveal coin balance">Reveal</button>
                 </div>
-                <p class="panel-caption">${escapeHtml(conversionText)} This is an estimate only; game credits are not a USDT balance.</p>
-                <button type="button" class="action-btn" disabled aria-describedby="claimAvailability">Claim earnings</button>
-                <p id="claimAvailability" class="panel-caption">Claiming and withdrawals remain disabled until an authoritative ledger, atomic reservation, and approval workflow are implemented.</p>
-                <div class="withdrawal-guidance">
-                    <strong>Withdrawal guide</strong>
-                    <p>${escapeHtml(minimumText)} Requests will be limited to once per week when enabled. The estimate does not enable a payout. Requests cannot currently be submitted.</p>
-                </div>
+                <p class="panel-caption">Available earnings: $${escapeHtml(availableEarnings)} USD</p>
+                <p class="panel-caption">${escapeHtml(conversionText)}</p>
+                ${core.state.walletConversionError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletConversionError)}</p>` : ''}
+                ${core.state.walletConversionMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.walletConversionMessage)}</p>` : ''}
+                <button type="button" class="action-btn" data-action="convert-funded-coins"
+                    ${canConvert ? '' : 'disabled'}>
+                    ${core.state.walletConverting ? 'Converting…' : 'Convert funded coins'}
+                </button>
             </aside>
         </section>
     `;

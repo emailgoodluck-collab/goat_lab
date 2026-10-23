@@ -32,25 +32,92 @@ function renderRequest(request, incoming) {
     `;
 }
 
+function renderCompetitionLobby({ title, period, rankings, pointsLabel, pointsFor, entryCountLabel, emptyMessage, error }) {
+    const standings = rankings?.length
+        ? `<div class="table-board">
+                ${rankings.map((manager) => `
+                    <div class="table-row">
+                        <span class="table-row__rank">#${Number(manager.managerRank)}</span>
+                        <span class="table-row__player">
+                            <strong>${escapeHtml(manager.name || 'Manager')}</strong>
+                            <span>${escapeHtml(entryCountLabel(manager))}</span>
+                        </span>
+                        <span class="table-row__meta"><strong>${Number(pointsFor(manager))} ${escapeHtml(pointsLabel)}</strong></span>
+                    </div>
+                `).join('')}
+           </div>`
+        : `<p class="forum-empty">${escapeHtml(emptyMessage)}</p>`;
+    const status = error
+        ? `<p class="forum-error" role="alert">Standings could not be loaded: ${escapeHtml(error)}</p>`
+        : rankings
+            ? standings
+            : '<p class="forum-empty" role="status">Loading official standings…</p>';
+
+    return `
+        <section class="route-panel">
+            <div class="route-panel__head">
+                <div>
+                    <p class="eyebrow">Competition lobby</p>
+                    <h2>${escapeHtml(title)}</h2>
+                </div>
+                ${rankings ? `<span class="panel-badge">${rankings.length} managers</span>` : ''}
+            </div>
+            ${period ? `<p class="challenge-stage__copy">${escapeHtml(period)}</p>` : ''}
+            ${status}
+        </section>
+    `;
+}
+
 export function renderChallengeRoute(core) {
     const { incoming, outgoing } = core.state.challengeRequests;
+    const { weekly, monthly } = core.state.challengeStandings || {};
+    const standingsError = core.state.challengeStandingsError || '';
+
     return `
         <section class="challenge-stage">
             <div class="route-panel challenge-stage__intro">
                 <p class="eyebrow">Head to head</p>
-                <h2>Manager challenges</h2>
-                <p class="challenge-stage__copy">Send and answer rivalry invitations from community threads.</p>
+                <h2>Manager Challenges</h2>
+                <p class="challenge-stage__copy">Challenge opponents directly, manage your incoming notifications, and hop into the weekly or monthly lobbies without leaving the matchday flow.</p>
                 ${core.state.challengeError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.challengeError)}</p>` : ''}
             </div>
+
+            <div class="route-stack">
+                ${renderCompetitionLobby({
+                    title: 'Weekly challenge',
+                    period: weekly
+                        ? `${weekly.gameweekName} · ${weekly.isFinal ? 'Final standings' : 'Live standings'} · Confirmed manager lineups`
+                        : '',
+                    rankings: weekly?.rankings,
+                    pointsLabel: 'points',
+                    pointsFor: (manager) => manager.weeklyPoints,
+                    entryCountLabel: () => 'This gameweek',
+                    emptyMessage: 'No confirmed manager lineups have scored in this gameweek yet.',
+                    error: standingsError,
+                })}
+                ${renderCompetitionLobby({
+                    title: 'Monthly challenge',
+                    period: monthly
+                        ? `${monthly.periodLabel} · ${monthly.gameweeks.length} scored gameweeks · Confirmed manager lineups`
+                        : '',
+                    rankings: monthly?.rankings,
+                    pointsLabel: 'points',
+                    pointsFor: (manager) => manager.totalPoints,
+                    entryCountLabel: (manager) => `${manager.gameweeksPlayed} gameweeks scored`,
+                    emptyMessage: 'No archived manager scores are recorded for this calendar month yet.',
+                    error: standingsError,
+                })}
+            </div>
+
             <div class="route-stack">
                 <section class="route-panel">
-                    <div class="route-panel__head"><div><p class="eyebrow">Your inbox</p><h2>Incoming</h2></div></div>
+                    <div class="route-panel__head"><div><p class="eyebrow">Your inbox</p><h2>Incoming challenge messages</h2></div><span class="panel-badge">${incoming.length}</span></div>
                     <div class="challenge-list">
                         ${incoming.length ? incoming.map((request) => renderRequest(request, true)).join('') : '<p class="forum-empty">No incoming challenges.</p>'}
                     </div>
                 </section>
                 <section class="route-panel">
-                    <div class="route-panel__head"><div><p class="eyebrow">Sent by you</p><h2>Outgoing</h2></div></div>
+                    <div class="route-panel__head"><div><p class="eyebrow">Sent by you</p><h2>Outgoing</h2></div><span class="panel-badge">${outgoing.length}</span></div>
                     <div class="challenge-list">
                         ${outgoing.length ? outgoing.map((request) => renderRequest(request, false)).join('') : '<p class="forum-empty">No outgoing challenges.</p>'}
                     </div>

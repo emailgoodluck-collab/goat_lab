@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   assertDailyOutflowWithinPolicy,
   calculateAuthoritativeSettlement,
+  convertGameCreditsToUsdMinor,
   previewGameCreditConversion,
 } from "../dist/conversion-policy.js";
 
@@ -30,6 +31,13 @@ test("applies the configured 1,000-credit minimum and keeps payouts disabled", (
     usdtPayableBaseUnits: 10n * 10n ** 18n,
   });
   assert.throws(() => calculateAuthoritativeSettlement(999), /below_minimum_or_invalid_game_credits/);
+});
+
+test("maps credits to exact USD minor units using the configured rate", () => {
+  assert.equal(convertGameCreditsToUsdMinor(100), 100);
+  assert.equal(convertGameCreditsToUsdMinor(1000), 1000);
+  assert.throws(() => convertGameCreditsToUsdMinor(0), /invalid_game_credits/);
+  assert.throws(() => convertGameCreditsToUsdMinor(1.5), /invalid_game_credits/);
 });
 
 test("rejects non-integer, negative, and unsafe game-credit balances", () => {

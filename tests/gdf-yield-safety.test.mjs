@@ -15,6 +15,8 @@ test("financial status and retired payout routes are not exposed", async () => {
     assert.equal(walletResponse.status, 401, "wallet data must require an authenticated user");
     const leaderboardResponse = await fetch(`${baseUrl}/api/fantasy/leaderboard`);
     assert.equal(leaderboardResponse.status, 401, "leaderboard must require an authenticated user");
+    const competitionStandingsResponse = await fetch(`${baseUrl}/api/fantasy/competitions/standings`);
+    assert.equal(competitionStandingsResponse.status, 401, "competition standings must require an authenticated user");
     const historyResponse = await fetch(`${baseUrl}/api/fantasy/history`);
     assert.equal(historyResponse.status, 401, "historical gameweeks must require an authenticated user");
     const historicalScoresResponse = await fetch(`${baseUrl}/api/fantasy/history/5/scores`);
@@ -25,6 +27,18 @@ test("financial status and retired payout routes are not exposed", async () => {
     assert.equal(profileResponse.status, 401, "profile data must require an authenticated user");
     const profileSaveResponse = await fetch(`${baseUrl}/api/fantasy/me/profile`, { method: "PUT" });
     assert.equal(profileSaveResponse.status, 401, "profile updates must require an authenticated user");
+    const progressionResponse = await fetch(`${baseUrl}/api/fantasy/me/progression`);
+    assert.equal(progressionResponse.status, 401, "account progression must require an authenticated user");
+    const progressionSaveResponse = await fetch(`${baseUrl}/api/fantasy/me/progression`, { method: "PUT" });
+    assert.equal(progressionSaveResponse.status, 401, "progression updates must require an authenticated user");
+    const progressionImportResponse = await fetch(`${baseUrl}/api/fantasy/me/progression/import`, { method: "POST" });
+    assert.equal(progressionImportResponse.status, 401, "guest progression import must require an authenticated user");
+    const coinConversionResponse = await fetch(`${baseUrl}/api/fantasy/me/convert-coins`, { method: "POST" });
+    assert.equal(coinConversionResponse.status, 401, "coin conversion must require an authenticated user");
+    const rewardFundingResponse = await fetch(`${baseUrl}/api/rewards/fund`, { method: "POST" });
+    assert.equal(rewardFundingResponse.status, 404, "reward funding must require operator reconciliation access");
+    const rewardAllocationResponse = await fetch(`${baseUrl}/api/rewards/allocate`, { method: "POST" });
+    assert.equal(rewardAllocationResponse.status, 404, "reward allocation must require operator reconciliation access");
     const managersResponse = await fetch(`${baseUrl}/api/fantasy/managers`);
     assert.equal(managersResponse.status, 401, "the manager directory must require an authenticated user");
 

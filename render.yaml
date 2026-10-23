@@ -20,6 +20,8 @@ services:
         sync: false
       - key: FIREBASE_CREDENTIALS
         sync: false
+      - key: REWARD_RECONCILIATION_TOKEN
+        sync: false
       - key: FIREBASE_WEB_API_KEY
         sync: false
       - key: FIREBASE_WEB_AUTH_DOMAIN

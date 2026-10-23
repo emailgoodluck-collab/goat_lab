@@ -1,4 +1,4 @@
-import { createFirestormCore } from './core.js?v=20261022-manager-history-1';
+import { createFirestormCore } from './core.js?v=20261023-live-competition-standings-1';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
@@ -13,7 +13,7 @@ import { renderDraftRoute } from './views/draft.js?v=20261014-guest-draft-3';
 import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=20261015-banter-ground-2';
 import { renderProfileRoute } from './views/profile.js?v=20261022-conversion-policy-1';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
-import { renderChallengeRoute } from './views/challenge.js?v=20261005-social-1';
+import { renderChallengeRoute } from './views/challenge.js?v=20261023-live-competition-standings-1';
 import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261005-scoring-1';
 import { renderLineupRoute } from './views/lineup.js?v=20261014-guest-draft-3';
 import { renderHistoryRoute } from './views/history.js?v=20261022-manager-history-1';
@@ -469,6 +469,11 @@ document.addEventListener('click', async (event) => {
     if (name === 'toggle-wallet-balance' || name === 'reveal-wallet-balance') {
         walletBalanceVisible = !walletBalanceVisible;
         syncWalletBalanceDisplay();
+        return;
+    }
+
+    if (name === 'convert-funded-coins') {
+        void core.convertFundedCoins();
         return;
     }
 

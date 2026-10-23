@@ -96,9 +96,9 @@ test("serves the Floodlights design system across the Goal Diggers platform", ()
   assert.match(fantasySql, /WHERE room = 'banter-ground'/);
   assert.match(profileView, /name="payoutAddress"/);
   assert.match(profileView, /data-action="profile-save"/);
-  assert.match(profileView, /Requests cannot currently be submitted/);
+  assert.doesNotMatch(profileView, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(historyView, /Manager performance/);
-  assert.match(historyView, /No complete manager lineup snapshot/);
+  assert.match(historyView, /No manager scores are available for this gameweek/);
   assert.match(appShell, /authSessionStatus\.textContent\s*=\s*authUser\s*\?\s*'Signed in'/);
   assert.doesNotMatch(appShell, /authUser\.email/);
   assert.match(app, /data-action="toggle-wallet-balance"/);

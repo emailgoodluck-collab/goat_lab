@@ -1,57 +1,42 @@
-# ShadowTrace Local
+# Goal Diggers Fantasy
 
-ShadowTrace Local is an on-device AI agent built for commodity laptops. It keeps the core workflow of the existing ShadowTrace artifact, but reframes it for the Africa Deep Tech Challenge 2026 as a local-first autonomous agent that turns messy input into structured action without cloud dependence.
+Goal Diggers Fantasy is a fantasy-football application with a browser client, authenticated API, manager squads and lineups, community challenges, leaderboard/history views, and wallet accounting.
 
-## Challenge Track
+## Production surfaces
 
-- `Autonomous AI Agents`
+- **Source repository:** [emailgoodluck-collab/goat_lab](https://github.com/emailgoodluck-collab/goat_lab), branch `main`.
+- **API:** Render web service `fantasy-api`, configured in `render.yaml` and built with `Dockerfile.express`.
+- **Web client:** Firebase Hosting, configured in `firebase.json`.
+- **Authentication:** Firebase Authentication; the API verifies Firebase ID tokens.
+- **Application data:** PostgreSQL for fantasy managers, squads, challenge records, and archived scoring data. Firebase is also configured for authentication and Firestore.
 
-## What It Does
+Keep the API and Hosting route configuration aligned when adding or changing endpoints. Firebase Hosting currently forwards only the routes explicitly listed in its rewrites to the Firebase Function; verify the configured API base for all other client requests.
 
-- Accepts notes, links, screenshots, and voice summaries
-- Uses a local reasoning loop to structure the input
-- Preserves continuity with lightweight session memory
-- Groups related items into patterns
-- Outputs a clean action brief or report
+## Local development
 
-## Why It Fits
+Install the Node dependencies, then use:
 
-- Runs on laptop-class hardware
-- Designed around constrained memory and latency
-- Avoids core cloud dependency
-- Speaks to African deployment realities
-- Suitable for a practical, judge-friendly demo
+```powershell
+npm run dev:firestorm
+npm run dev
+```
 
-## Existing Workspace Assets
+Build the API and browser client:
 
-- Local runtime and session control: `core/aetherium_console.py`
-- Local execution config: `core/execution_engine.py`
-- Session routing: `core/session_router.py`
-- Public server shell: `src/server.ts`
-- Demo video generator: `tools/generate_shadowtrace_demo_video.py`
-- Submission pack helpers: `capabilities/medo_builder.py`
+```powershell
+npm run build
+```
 
-## Demo Route
+Run the build and test suite:
 
-The local demo assets are designed to show the workflow clearly and quickly.
+```powershell
+npm test
+```
 
-- Demo page: `http://127.0.0.1:7071/shadowtrace-demo`
-- Status API: `http://127.0.0.1:7071/api/lab/status`
+`npm start` runs the fantasy database migration before starting the API. Configure the required service environment variables using the deployment platform's secret manager; do not put credentials in this repository.
 
-## Submission Assets
+## Deployment notes
 
-- Devpost pack: `ADTC_DEVPOST_PACK.md`
-- Report draft: `ADTC_REPORT_DRAFT.md`
-- Video script: `ADTC_VIDEO_SCRIPT.md`
-- Submission checklist: `ADTC_SUBMISSION_CHECKLIST.md`
-
-## Public Positioning
-
-This project is intended as a practical, Africa-first, laptop-local assistant. It is not presented as a cloud-heavy product or an enterprise workflow.
-
-## Notes
-
-- Keep the public narrative focused on local inference and practical usefulness.
-- Avoid claims of perfect accuracy or guaranteed outcomes.
-- Treat the challenge submission as a reframe of an existing artifact, not a brand-new invention.
-
+- Render auto-deploy is configured for `main`; validate the exact commit and service health before treating a change as live.
+- Firebase Hosting and Functions have separate configuration in `firebase.json`. Deploy only the intended targets, and verify that every client API route resolves to its intended backend.
+- Reward funding and allocation require operator reconciliation. Engagement scores alone do not create funded earnings. Do not represent a contest entry, prize pool, conversion, or payout as active unless a corresponding production flow and funding source are implemented and verified.

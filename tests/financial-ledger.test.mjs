@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   allocateContestGrossPool,
   completeWithdrawal,
+  convertFundedCoins,
+  creditFundedCoins,
   parseEarningsLedger,
+  releaseWithdrawal,
   reserveWithdrawal,
 } from "../dist/financial-ledger.js";
 
@@ -54,11 +57,69 @@ test("parses persisted wallet data and rejects malformed ledger fields", () => {
     /invalid_pendingWithdrawalMinor/,
   );
 });
+
 test("withdrawals reject invalid, below-minimum, and unfunded amounts", () => {
   assert.throws(() => reserveWithdrawal(ledger, 0), /invalid_amount/);
   assert.throws(() => reserveWithdrawal(ledger, 299), /below_minimum_withdrawal/);
   assert.equal(reserveWithdrawal(ledger, 300).availableEarningsMinor, 950);
   assert.throws(() => reserveWithdrawal(ledger, 1300), /insufficient_available_earnings/);
+});
+
+test("funded reward credits increase coin and backed balances together", () => {
+  assert.deepEqual(creditFundedCoins({ coins: 120, fundedCoins: 80 }, 250), {
+    coins: 370,
+    fundedCoins: 330,
+    availableEarningsMinor: 0,
+    lockedEarningsMinor: 0,
+    escrowedWagersMinor: 0,
+    pendingWithdrawalMinor: 0,
+    paidOutMinor: 0,
+    currency: "USD",
+    currencyExponent: 2,
+  });
+  assert.throws(() => creditFundedCoins({ coins: -1, fundedCoins: 0 }, 100), /invalid_coin_balance/);
+});
+
+test("coin conversion moves only funded credits into available earnings minor units", () => {
+  const result = convertFundedCoins({
+    coins: 1250,
+    fundedCoins: 1000,
+    availableEarningsMinor: 500,
+    lockedEarningsMinor: 0,
+    escrowedWagersMinor: 0,
+    pendingWithdrawalMinor: 0,
+    paidOutMinor: 0,
+    currency: "USD",
+    currencyExponent: 2,
+  }, 1000);
+  assert.deepEqual(result, {
+    wallet: {
+      coins: 250,
+      fundedCoins: 0,
+      availableEarningsMinor: 500,
+      lockedEarningsMinor: 0,
+      escrowedWagersMinor: 0,
+      pendingWithdrawalMinor: 0,
+      paidOutMinor: 0,
+      currency: "USD",
+      currencyExponent: 2,
+    },
+    ledger: {
+      availableEarningsMinor: 1500,
+      lockedEarningsMinor: 0,
+      escrowedWagersMinor: 0,
+      pendingWithdrawalMinor: 0,
+      paidOutMinor: 0,
+      currency: "USD",
+      currencyExponent: 2,
+    },
+    amountMinor: 1000,
+  });
+  assert.throws(() => convertFundedCoins({ coins: 5000, fundedCoins: 0 }, 1000), /insufficient_funded_coins/);
+  assert.throws(() => convertFundedCoins({ coins: 500, fundedCoins: 500 }, 1000), /insufficient_funded_coins/);
+  const oneDollar = convertFundedCoins({ coins: 100, fundedCoins: 100 }, 100);
+  assert.equal(oneDollar.amountMinor, 100);
+  assert.equal(oneDollar.ledger.availableEarningsMinor, 100);
 });
 
 test("currency metadata is required and minor units are never formatted as a guessed currency", () => {

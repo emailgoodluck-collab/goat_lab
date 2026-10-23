@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -6,13 +7,16 @@ import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
     calculateChallengeLineupPoints,
     getChallengeGameweek,
+    getFantasyCurrentMonthGameweeks,
     getFantasyLeaderboard,
     getOfficialGameweekScores,
+    rankMonthlyManagerScores,
     resolveChallengeScore,
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
 import { syncPlayersToSql } from "./fpl-sync.js";
-import { previewGameCreditConversion } from "./conversion-policy.js";
+import { AUTHORITATIVE_CONVERSION_POLICY, previewGameCreditConversion } from "./conversion-policy.js";
+import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
 import {
     clearFantasySquad,
     confirmFantasySquad,
@@ -27,6 +31,7 @@ import {
     getArchivedManagerGameweekScores,
     getFantasyChallenge,
     getFantasySquad,
+    getFantasyUserProgress,
     getFantasyUserDisplayNames,
     isFantasyManager,
     listConfirmedStartingPlayers,
@@ -36,7 +41,9 @@ import {
     listFantasyForumReplies,
     listFantasyPlayers,
     forumPostExists,
+    importFantasyGuestProgress,
     respondToFantasyChallenge,
+    saveFantasyUserProgress,
     saveFantasyChallengeScore,
     transferFantasyPlayer,
     upsertFantasyUserProfile,
@@ -70,7 +77,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
         res.setHeader("Access-Control-Allow-Credentials", "true");
     }
 
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Constructor-Token");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Constructor-Token, X-Reward-Reconciliation-Token");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
     if (req.method === "OPTIONS") {
         return res.status(204).end();
@@ -137,6 +144,42 @@ const fantasyProfileSchema = z.object({
         .refine((address) => !address || !/^0x0{40}$/i.test(address)),
     payoutNetwork: z.enum(["", "bnb-smart-chain-bep20-usdt"]),
 }).refine((profile) => !profile.payoutAddress || profile.payoutNetwork === "bnb-smart-chain-bep20-usdt");
+const coinConversionSchema = z.object({
+    coinsToConvert: z.number().int().positive().max(1_000_000_000),
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+});
+const rewardFundingSchema = z.object({
+    referenceId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+    amountMinor: z.number().int().positive().max(1_000_000_000),
+    sourceType: z.enum(["cleared_net_revenue", "treasury_reserve"]),
+    sourceReference: z.string().trim().min(4).max(256),
+});
+const rewardAllocationSchema = z.object({
+    referenceId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+    userId: z.string().min(1).max(128),
+    amountMinor: z.number().int().positive().max(1_000_000_000),
+    allocationBasis: z.string().trim().min(1).max(128),
+});
+const progressArcadeAnswerSchema = z.object({
+    choiceId: z.string().min(1).max(64),
+    correct: z.boolean(),
+    answeredAt: z.string().datetime(),
+});
+const fantasyProgressSchema = z.object({
+    xp: z.number().int().min(0).max(1_000_000_000),
+    trustScore: z.number().min(0).max(100),
+    arcade: z.object({
+        score: z.number().int().min(0).max(1_000_000_000),
+        streak: z.number().int().min(0).max(1_000_000),
+        round: z.number().int().min(1).max(100),
+        answers: z.record(z.string().min(1).max(64), progressArcadeAnswerSchema)
+            .refine((answers) => Object.keys(answers).length <= 100),
+    }),
+});
+const fantasyProgressImportSchema = z.object({
+    guestId: z.string().min(8).max(128),
+    progress: fantasyProgressSchema,
+});
 const forumReplySchema = z.object({
     text: z.string().trim().min(1).max(500),
     replyToId: z.string().trim().min(1).max(128).optional(),
@@ -770,6 +813,7 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
         const storedWallet = walletSnapshot.data() || {};
         const walletFields = [
             'coins',
+            'fundedCoins',
             'pendingRevenue',
             'claimedRevenue',
             'availableEarningsMinor',
@@ -786,12 +830,270 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
                 .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
                 .map((field) => [field, storedWallet[field]]),
         );
-        wallet.conversionPreview = previewGameCreditConversion(storedWallet.coins);
+        wallet.conversionPreview = previewGameCreditConversion(
+            Number.isSafeInteger(storedWallet.fundedCoins) ? storedWallet.fundedCoins : 0,
+        );
 
         return res.status(200).json({ success: true, exists: true, wallet });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
+    }
+});
+
+app.post('/api/fantasy/me/convert-coins', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = coinConversionSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_coin_conversion' });
+    }
+    if (parsed.data.coinsToConvert < AUTHORITATIVE_CONVERSION_POLICY.minimumWithdrawalCredits) {
+        return res.status(400).json({ success: false, error: 'below_minimum_conversion' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const db = getFirestoreDb();
+        const walletRef = db.collection('users').doc(userId).collection('wallets').doc('primary');
+        const entryRef = db.collection('users').doc(userId)
+            .collection('ledger_entries').doc(`coin_conversion_${parsed.data.idempotencyKey}`);
+        let conversionResult: {
+            amountMinor: number;
+            availableEarningsMinor: number;
+            coins: number;
+            alreadyProcessed: boolean;
+        } | undefined;
+
+        await db.runTransaction(async (transaction) => {
+            const [entrySnapshot, walletSnapshot] = await Promise.all([
+                transaction.get(entryRef),
+                transaction.get(walletRef),
+            ]);
+            if (entrySnapshot.exists) {
+                const prior = entrySnapshot.data() || {};
+                if (prior.coinsConverted !== parsed.data.coinsToConvert) {
+                    throw new Error('idempotency_key_reused');
+                }
+                const wallet = walletSnapshot.data() || {};
+                conversionResult = {
+                    amountMinor: Number(prior.amountMinor),
+                    availableEarningsMinor: Number(wallet.availableEarningsMinor ?? 0),
+                    coins: Number(wallet.coins ?? 0),
+                    alreadyProcessed: true,
+                };
+                return;
+            }
+
+            const wallet = walletSnapshot.data() || {};
+            const converted = convertFundedCoins(wallet, parsed.data.coinsToConvert);
+            const now = new Date().toISOString();
+            transaction.set(walletRef, {
+                ...converted.wallet,
+                ...converted.ledger,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.create(entryRef, {
+                type: 'COIN_CONVERSION_CREDIT',
+                referenceId: parsed.data.idempotencyKey,
+                coinsConverted: parsed.data.coinsToConvert,
+                amountMinor: converted.amountMinor,
+                currency: converted.ledger.currency,
+                currencyExponent: converted.ledger.currencyExponent,
+                createdAt: now,
+            });
+            conversionResult = {
+                amountMinor: converted.amountMinor,
+                availableEarningsMinor: converted.ledger.availableEarningsMinor,
+                coins: Number(converted.wallet.coins),
+                alreadyProcessed: false,
+            };
+        });
+
+        return res.status(200).json({ success: true, conversion: conversionResult });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        if (message === 'insufficient_funded_coins') {
+            return res.status(409).json({ success: false, error: 'insufficient_funded_coins' });
+        }
+        if (message === 'insufficient_coin_balance') {
+            return res.status(409).json({ success: false, error: 'insufficient_coin_balance' });
+        }
+        if (message === 'idempotency_key_reused') {
+            return res.status(409).json({ success: false, error: 'idempotency_key_reused' });
+        }
+        console.error('/api/fantasy/me/convert-coins error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to convert funded coins');
+    }
+});
+
+function hasRewardReconciliationAccess(req: Request): boolean {
+    const token = process.env.REWARD_RECONCILIATION_TOKEN?.trim();
+    return Boolean(token) && req.header('x-reward-reconciliation-token') === token;
+}
+
+app.post('/api/rewards/fund', async (req: Request, res: Response) => {
+    if (!hasRewardReconciliationAccess(req)) return res.status(404).end();
+    const parsed = rewardFundingSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_reward_funding' });
+    }
+
+    try {
+        const db = getFirestoreDb();
+        const poolRef = db.collection('reward_pools').doc('primary');
+        const eventRef = db.collection('reward_funding_events').doc(parsed.data.referenceId);
+        const sourceKey = createHash('sha256')
+            .update(`${parsed.data.sourceType}:${parsed.data.sourceReference}`)
+            .digest('hex');
+        const sourceRef = db.collection('reward_funding_sources').doc(sourceKey);
+        let result: { availableMinor: number; alreadyRecorded: boolean } | undefined;
+        await db.runTransaction(async (transaction) => {
+            const [eventSnapshot, sourceSnapshot, poolSnapshot] = await Promise.all([
+                transaction.get(eventRef),
+                transaction.get(sourceRef),
+                transaction.get(poolRef),
+            ]);
+            if (eventSnapshot.exists) {
+                const event = eventSnapshot.data() || {};
+                if (event.amountMinor !== parsed.data.amountMinor
+                    || event.sourceReference !== parsed.data.sourceReference
+                    || event.sourceType !== parsed.data.sourceType) {
+                    throw new Error('funding_reference_conflict');
+                }
+                result = {
+                    availableMinor: Number(poolSnapshot.data()?.availableMinor ?? 0),
+                    alreadyRecorded: true,
+                };
+                return;
+            }
+            if (sourceSnapshot.exists) throw new Error('funding_source_already_recorded');
+
+            const current = Number(poolSnapshot.data()?.availableMinor ?? 0);
+            if (!Number.isSafeInteger(current) || current < 0
+                || !Number.isSafeInteger(current + parsed.data.amountMinor)) {
+                throw new Error('invalid_reward_pool_balance');
+            }
+            const now = new Date().toISOString();
+            const availableMinor = current + parsed.data.amountMinor;
+            transaction.set(poolRef, {
+                availableMinor,
+                currency: 'USD',
+                currencyExponent: 2,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.create(eventRef, {
+                ...parsed.data,
+                currency: 'USD',
+                currencyExponent: 2,
+                reconciledBy: 'operator',
+                createdAt: now,
+            });
+            transaction.create(sourceRef, {
+                referenceId: parsed.data.referenceId,
+                sourceType: parsed.data.sourceType,
+                sourceReference: parsed.data.sourceReference,
+                amountMinor: parsed.data.amountMinor,
+                recordedAt: now,
+            });
+            result = { availableMinor, alreadyRecorded: false };
+        });
+        return res.status(200).json({ success: true, pool: result });
+    } catch (err) {
+        if (err instanceof Error && err.message === 'funding_reference_conflict') {
+            return res.status(409).json({ success: false, error: 'funding_reference_conflict' });
+        }
+        if (err instanceof Error && err.message === 'funding_source_already_recorded') {
+            return res.status(409).json({ success: false, error: 'funding_source_already_recorded' });
+        }
+        console.error('/api/rewards/fund error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to reconcile reward funding');
+    }
+});
+
+app.post('/api/rewards/allocate', async (req: Request, res: Response) => {
+    if (!hasRewardReconciliationAccess(req)) return res.status(404).end();
+    const parsed = rewardAllocationSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_reward_allocation' });
+    }
+
+    try {
+        const db = getFirestoreDb();
+        const poolRef = db.collection('reward_pools').doc('primary');
+        const eventRef = db.collection('reward_allocation_events').doc(parsed.data.referenceId);
+        const walletRef = db.collection('users').doc(parsed.data.userId).collection('wallets').doc('primary');
+        let result: { allocatedMinor: number; poolAvailableMinor: number; alreadyRecorded: boolean } | undefined;
+        await db.runTransaction(async (transaction) => {
+            const [eventSnapshot, poolSnapshot, walletSnapshot] = await Promise.all([
+                transaction.get(eventRef),
+                transaction.get(poolRef),
+                transaction.get(walletRef),
+            ]);
+            if (eventSnapshot.exists) {
+                const event = eventSnapshot.data() || {};
+                if (event.userId !== parsed.data.userId || event.amountMinor !== parsed.data.amountMinor) {
+                    throw new Error('allocation_reference_conflict');
+                }
+                result = {
+                    allocatedMinor: parsed.data.amountMinor,
+                    poolAvailableMinor: Number(poolSnapshot.data()?.availableMinor ?? 0),
+                    alreadyRecorded: true,
+                };
+                return;
+            }
+
+            const allocatedCoins = await transaction.get(
+                db.collection('users').doc(parsed.data.userId)
+                    .collection('ledger_entries').doc(`reward_allocation_${parsed.data.referenceId}`),
+            );
+            if (allocatedCoins.exists) throw new Error('allocation_reference_conflict');
+
+            const availableMinor = Number(poolSnapshot.data()?.availableMinor ?? 0);
+            if (!Number.isSafeInteger(availableMinor) || availableMinor < parsed.data.amountMinor) {
+                throw new Error('insufficient_reward_pool');
+            }
+            const wallet = creditFundedCoins(walletSnapshot.data() || {}, parsed.data.amountMinor);
+            const now = new Date().toISOString();
+            const poolAvailableMinor = availableMinor - parsed.data.amountMinor;
+            transaction.set(poolRef, { availableMinor: poolAvailableMinor, updatedAt: now }, { merge: true });
+            transaction.set(walletRef, { ...wallet, currency: 'USD', currencyExponent: 2, updatedAt: now }, { merge: true });
+            transaction.create(eventRef, {
+                ...parsed.data,
+                currency: 'USD',
+                currencyExponent: 2,
+                createdAt: now,
+            });
+            transaction.create(
+                db.collection('users').doc(parsed.data.userId)
+                    .collection('ledger_entries').doc(`reward_allocation_${parsed.data.referenceId}`),
+                {
+                    type: 'FUNDED_REWARD_CREDIT',
+                    referenceId: parsed.data.referenceId,
+                    amountMinor: parsed.data.amountMinor,
+                    allocationBasis: parsed.data.allocationBasis,
+                    currency: 'USD',
+                    currencyExponent: 2,
+                    createdAt: now,
+                },
+            );
+            result = {
+                allocatedMinor: parsed.data.amountMinor,
+                poolAvailableMinor,
+                alreadyRecorded: false,
+            };
+        });
+        return res.status(200).json({ success: true, allocation: result });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        if (message === 'allocation_reference_conflict') {
+            return res.status(409).json({ success: false, error: message });
+        }
+        if (message === 'insufficient_reward_pool') {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error('/api/rewards/allocate error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to allocate funded reward');
     }
 });
 
@@ -847,6 +1149,60 @@ app.put('/api/fantasy/me/profile', async (req: Request, res: Response) => {
     } catch (err) {
         console.error('/api/fantasy/me/profile PUT error:', err);
         return respondWithFirestoreError(res, err, 'Failed to save profile');
+    }
+});
+
+app.get('/api/fantasy/me/progression', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const progress = await getFantasyUserProgress(userId);
+        return res.status(200).json({ success: true, progress });
+    } catch (err) {
+        console.error('/api/fantasy/me/progression GET error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to fetch account progression');
+    }
+});
+
+app.put('/api/fantasy/me/progression', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = fantasyProgressSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_fantasy_progression' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const progress = await saveFantasyUserProgress(userId, parsed.data);
+        return res.status(200).json({ success: true, progress });
+    } catch (err) {
+        console.error('/api/fantasy/me/progression PUT error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to save account progression');
+    }
+});
+
+app.post('/api/fantasy/me/progression/import', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = fantasyProgressImportSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_guest_progression_import' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const result = await importFantasyGuestProgress(
+            userId,
+            parsed.data.guestId,
+            parsed.data.progress,
+        );
+        return res.status(200).json({ success: true, ...result });
+    } catch (err) {
+        console.error('/api/fantasy/me/progression import error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to import browser progression');
     }
 });
 
@@ -924,6 +1280,74 @@ app.get('/api/fantasy/leaderboard', async (req: Request, res: Response) => {
     } catch (err) {
         console.error('/api/fantasy/leaderboard GET error:', err);
         return res.status(503).json({ success: false, error: 'fantasy_leaderboard_unavailable' });
+    }
+});
+
+app.get('/api/fantasy/competitions/standings', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const now = new Date();
+        const [weekly, monthEvents, archivedGameweeks] = await Promise.all([
+            getFantasyLeaderboard(),
+            getFantasyCurrentMonthGameweeks(now),
+            listArchivedGameweeks(),
+        ]);
+        const archivedIds = new Set(archivedGameweeks.map(({ gameweek }) => gameweek));
+        const monthlyGameweeks = monthEvents.filter(({ id }) => archivedIds.has(id));
+        const archivedMonthlyScores = await Promise.all(
+            monthlyGameweeks.map(({ id }) => getArchivedManagerGameweekScores(id)),
+        );
+        const monthlyScoreSets: Array<Array<{ userId: string; weeklyPoints: number }>> =
+            archivedMonthlyScores.map((scores) => scores.map(({ userId, weeklyPoints }) => ({ userId, weeklyPoints })));
+        const liveMonthlyGameweek = monthEvents.find(({ id }) => id === weekly.gameweek && !archivedIds.has(id));
+        if (liveMonthlyGameweek) {
+            monthlyScoreSets.push(weekly.rankings.map(({ userId, weeklyPoints }) => ({ userId, weeklyPoints })));
+        }
+        const scoredMonthlyGameweeks = [
+            ...monthlyGameweeks,
+            ...(liveMonthlyGameweek ? [liveMonthlyGameweek] : []),
+        ];
+
+        const monthlyRankings = rankMonthlyManagerScores(monthlyScoreSets);
+        const allUserIds = [...new Set([
+            ...weekly.rankings.map(({ userId }) => userId),
+            ...monthlyRankings.map(({ userId }) => userId),
+        ])];
+        const namesById = await getFantasyUserDisplayNames(allUserIds);
+        const weeklyRankings = weekly.rankings.map((manager) => ({
+            ...manager,
+            name: namesById.get(manager.userId) || 'Manager',
+        }));
+        const namedMonthlyRankings = monthlyRankings.map((manager) => ({
+            ...manager,
+            name: namesById.get(manager.userId) || 'Manager',
+        }));
+        const periodLabel = `${new Intl.DateTimeFormat('en-US', {
+            month: 'long',
+            year: 'numeric',
+            timeZone: 'UTC',
+        }).format(now)} (UTC)`;
+
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({
+            success: true,
+            weekly: {
+                gameweek: weekly.gameweek,
+                gameweekName: weekly.gameweekName,
+                isFinal: weekly.isFinal,
+                rankings: weeklyRankings,
+            },
+            monthly: {
+                periodLabel,
+                gameweeks: scoredMonthlyGameweeks.map(({ id, name }) => ({ gameweek: id, gameweekName: name })),
+                rankings: namedMonthlyRankings,
+            },
+        });
+    } catch (err) {
+        console.error('/api/fantasy/competitions/standings GET error:', err);
+        return res.status(503).json({ success: false, error: 'fantasy_competition_standings_unavailable' });
     }
 });
 
