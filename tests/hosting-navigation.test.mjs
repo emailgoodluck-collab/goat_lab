@@ -7,11 +7,8 @@ const firebaseConfig = JSON.parse(readFileSync(new URL("firebase.json", root), "
 const appSource = readFileSync(new URL("public/firestorm/app.js", root), "utf8");
 const apiConfig = readFileSync(new URL("public/api-config.js", root), "utf8");
 
-test("Firebase Hosting does not route API requests to an undeployed Function", () => {
-  const rewrites = firebaseConfig.hosting.rewrites;
-
-  assert.ok(rewrites.some((rewrite) => rewrite.source === "**" && rewrite.destination === "/index.html"));
-  assert.ok(rewrites.every((rewrite) => !rewrite.function));
+test("Firebase Hosting leaves API routing to the configured Render service", () => {
+  assert.equal(firebaseConfig.hosting.rewrites, undefined);
   assert.match(apiConfig, /https:\/\/fantasy-api-r6nr\.onrender\.com\/api/);
 });
 
