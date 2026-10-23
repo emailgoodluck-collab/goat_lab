@@ -32,7 +32,7 @@ const ROUTES = {
 };
 
 const APP_NAV_ITEMS = [
-    ['fantasy', 'Home', '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z"/>'],
+    ['fantasy', 'Game home', '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z"/>'],
     ['draft', 'Draft', '<path d="M12 3 4.5 7v10L12 21l7.5-4V7L12 3Z"/><path d="m4.5 7 7.5 4 7.5-4M12 11v10"/>'],
     ['lineup', 'Lineup', '<path d="M4 4h16v16H4z"/><path d="M4 9h16M4 15h16M9 4v5m6-5v5m-6 6v6m6-6v6"/>'],
     ['challenge', 'Challenges', '<path d="M7 4H4v3"/><path d="M4 7a8 8 0 1 1-.4 5"/><path d="M17 20h3v-3"/><path d="M20 17a8 8 0 0 1 .4-5"/>'],
@@ -47,9 +47,9 @@ const app = document.getElementById('firestormApp');
 app.innerHTML = `
     <div class="firestorm-app">
         <header id="firestormTopbar" class="firestorm-topbar firestorm-topbar--routed">
-            <a class="brand" href="#fantasy" aria-label="Go to Goal Diggers Fantasy game spaces">
+            <a class="brand" href="/" aria-label="Back to the Goal Diggers main page">
                 <span class="brand-mark">G</span>
-                Goal Diggers Fantasy
+                Goal Diggers
             </a>
 
             <nav id="firestormNav" class="app-primary-nav" aria-label="App navigation">
@@ -59,6 +59,10 @@ app.innerHTML = `
                         <span>${label}</span>
                     </a>
                 `).join('')}
+                <a class="app-primary-nav__link" href="/" aria-label="Back to the Goal Diggers main page" title="Main site">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v12h14V9M9 21v-7h6v7"/></svg>
+                    <span>Main site</span>
+                </a>
             </nav>
 
             <div class="topbar-actions">

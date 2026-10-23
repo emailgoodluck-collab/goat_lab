@@ -89,20 +89,6 @@
         ],
         "rewrites": [
             {
-                "source": "/api/fantasy/me/profile",
-                "function": {
-                    "functionId": "api",
-                    "region": "us-central1"
-                }
-            },
-            {
-                "source": "/api/fantasy/managers",
-                "function": {
-                    "functionId": "api",
-                    "region": "us-central1"
-                }
-            },
-            {
                 "source": "**",
                 "destination": "/index.html"
             }
