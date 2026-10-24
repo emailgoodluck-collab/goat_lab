@@ -129,7 +129,14 @@ export function createFirestormCore() {
         walletConversionError: '',
         walletConversionMessage: '',
         walletConverting: false,
+        withdrawalRequests: [],
+        withdrawalError: '',
+        withdrawalMessage: '',
+        withdrawalRequesting: false,
+        withdrawalIdempotencyKey: '',
+        withdrawalIdempotencyAmountMinor: null,
         walletExists: false,
+        accountIdentity: null,
         profileError: '',
         profileSaving: false,
         profileSaved: false,
@@ -171,23 +178,40 @@ export function createFirestormCore() {
         const isCurrentRefresh = () => generation === refreshGeneration;
         state.loading = true;
         state.error = null;
+        state.authenticated = false;
+        state.currentUserId = null;
+        state.accountIdentity = null;
+        state.wallet = normalizeWallet(DEFAULT_WALLET);
+        state.walletExists = false;
+        state.walletError = '';
+        state.withdrawalRequests = [];
+        state.withdrawalError = '';
+        state.withdrawalMessage = '';
         emit();
         try {
             const user = await getFantasyUser();
             if (!isCurrentRefresh()) return;
             state.authenticated = Boolean(user);
             state.currentUserId = user?.uid || null;
+            const withdrawalRetry = user
+                ? loadJson(`firestorm.withdrawalRetry.${user.uid}`, null)
+                : null;
+            const validWithdrawalRetry = typeof withdrawalRetry?.idempotencyKey === 'string'
+                && /^[A-Za-z0-9_-]{16,128}$/.test(withdrawalRetry.idempotencyKey)
+                && Number.isSafeInteger(withdrawalRetry.amountMinor);
+            state.withdrawalIdempotencyKey = validWithdrawalRetry ? withdrawalRetry.idempotencyKey : '';
+            state.withdrawalIdempotencyAmountMinor = validWithdrawalRetry ? withdrawalRetry.amountMinor : null;
             state.progressionLoaded = false;
             state.progressionError = '';
             if (!user) {
                 clearAccountSquadState(state);
                 state.account = normalizeAccount(loadJson(LS_KEYS.account, DEFAULT_ACCOUNT));
                 state.arcade = normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE));
-                state.wallet = normalizeWallet(DEFAULT_WALLET);
-                state.walletExists = false;
             }
             emit();
             await loadAuthenticatedWallet(state, isCurrentRefresh);
+            if (!isCurrentRefresh()) return;
+            if (user) await loadAuthenticatedWithdrawals(state, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
             if (user) await loadAuthenticatedProfile(state, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
@@ -1248,6 +1272,10 @@ export function createFirestormCore() {
             const walletResponse = await authenticatedRequest('/fantasy/me/wallet');
             const walletPayload = await walletResponse.json().catch(() => ({}));
             if (!walletResponse.ok) throw new Error(walletPayload.error || `wallet_${walletResponse.status}`);
+            state.walletExists = walletPayload.exists === true;
+            state.accountIdentity = walletPayload.identity && typeof walletPayload.identity === 'object'
+                ? walletPayload.identity
+                : null;
             state.wallet = normalizeWallet(walletPayload.wallet || DEFAULT_WALLET);
             state.walletConversionMessage = `${payload.conversion.amountMinor} cents were converted to available earnings.`;
             return true;
@@ -1256,6 +1284,90 @@ export function createFirestormCore() {
             return false;
         } finally {
             state.walletConverting = false;
+            emit();
+        }
+    }
+
+    async function requestWithdrawal(amountMinor) {
+        if (!state.authenticated || state.withdrawalRequesting) return false;
+        if (!Number.isSafeInteger(amountMinor) || amountMinor < 300) {
+            state.withdrawalError = 'Withdrawals require at least $3.00.';
+            state.withdrawalMessage = '';
+            emit();
+            return false;
+        }
+        if (amountMinor > Number(state.wallet.availableEarningsMinor || 0)) {
+            state.withdrawalError = 'The requested amount exceeds available earnings.';
+            state.withdrawalMessage = '';
+            emit();
+            return false;
+        }
+        if (state.account.payoutNetwork !== 'bnb-smart-chain-bep20-usdt'
+            || !/^0x[a-fA-F0-9]{40}$/.test(state.account.payoutAddress)) {
+            state.withdrawalError = 'Save a valid BNB Smart Chain BEP-20 address in your profile first.';
+            state.withdrawalMessage = '';
+            emit();
+            return false;
+        }
+        if (state.withdrawalIdempotencyKey && state.withdrawalIdempotencyAmountMinor !== amountMinor) {
+            state.withdrawalError = 'Retry the previous withdrawal amount before starting another request.';
+            state.withdrawalMessage = '';
+            emit();
+            return false;
+        }
+        if (!state.withdrawalIdempotencyKey) {
+            state.withdrawalIdempotencyKey = globalThis.crypto.randomUUID();
+            state.withdrawalIdempotencyAmountMinor = amountMinor;
+            localStorage.setItem(`firestorm.withdrawalRetry.${state.currentUserId}`, JSON.stringify({
+                idempotencyKey: state.withdrawalIdempotencyKey,
+                amountMinor,
+            }));
+        }
+
+        state.withdrawalRequesting = true;
+        state.withdrawalError = '';
+        state.withdrawalMessage = '';
+        emit();
+        try {
+            const response = await authenticatedRequest('/withdrawals/request', {
+                method: 'POST',
+                body: JSON.stringify({
+                    amountMinor,
+                    idempotencyKey: state.withdrawalIdempotencyKey,
+                }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if ([
+                    'invalid_withdrawal_request',
+                    'withdrawal_minimum_not_met',
+                    'insufficient_available_earnings',
+                    'saved_bsc_payout_address_required',
+                    'withdrawal_ledger_unavailable',
+                    'withdrawal_currency_unsupported',
+                    'wallet_state_mismatch',
+                ].includes(payload.error)) {
+                    localStorage.removeItem(`firestorm.withdrawalRetry.${state.currentUserId}`);
+                    state.withdrawalIdempotencyKey = '';
+                    state.withdrawalIdempotencyAmountMinor = null;
+                }
+                throw new Error(payload.error || `withdrawal_${response.status}`);
+            }
+            localStorage.removeItem(`firestorm.withdrawalRetry.${state.currentUserId}`);
+            state.withdrawalIdempotencyKey = '';
+            state.withdrawalIdempotencyAmountMinor = null;
+            const requestStatus = String(payload.request?.status || 'REQUESTED');
+            state.withdrawalMessage = requestStatus === 'REQUESTED'
+                ? 'Withdrawal request recorded and awaiting authorized review.'
+                : `Withdrawal request status: ${requestStatus.replaceAll('_', ' ')}.`;
+            await loadAuthenticatedWallet(state);
+            await loadAuthenticatedWithdrawals(state);
+            return true;
+        } catch (error) {
+            state.withdrawalError = error instanceof Error ? error.message : String(error);
+            return false;
+        } finally {
+            state.withdrawalRequesting = false;
             emit();
         }
     }
@@ -1477,6 +1589,7 @@ export function createFirestormCore() {
         replyToPost,
         refreshChallenges,
         convertFundedCoins,
+        requestWithdrawal,
         createChallenge,
         respondToChallenge,
         togglePlayer,
@@ -1754,6 +1867,7 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
     if (!isCurrentRefresh()) return;
     state.wallet = normalizeWallet(DEFAULT_WALLET);
     state.walletExists = false;
+    state.accountIdentity = null;
     state.walletError = '';
     try {
         const response = await authenticatedRequest('/fantasy/me/wallet');
@@ -1761,10 +1875,37 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
         if (!isCurrentRefresh()) return;
         if (!response.ok) throw new Error(payload.error || `wallet_${response.status}`);
         state.walletExists = payload.exists === true;
+        state.accountIdentity = payload.identity && typeof payload.identity === 'object'
+            ? payload.identity
+            : null;
         state.wallet = normalizeWallet(payload.wallet || DEFAULT_WALLET);
     } catch (error) {
         if (isCurrentRefresh()) {
             state.walletError = error instanceof Error ? error.message : String(error);
+        }
+    }
+}
+
+async function loadAuthenticatedWithdrawals(state, isCurrentRefresh = () => true) {
+    const user = await getFantasyUser();
+    if (!user) {
+        if (isCurrentRefresh()) state.withdrawalRequests = [];
+        return;
+    }
+
+    try {
+        const response = await authenticatedRequest('/withdrawals/me');
+        const payload = await response.json().catch(() => ({}));
+        if (!isCurrentRefresh()) return;
+        if (!response.ok) throw new Error(payload.error || `withdrawals_${response.status}`);
+        state.withdrawalRequests = Array.isArray(payload.requests) ? payload.requests : [];
+        state.withdrawalError = '';
+        if (state.withdrawalRequests.some((request) => request.status === 'CONFIRMED')) {
+            await loadAuthenticatedWallet(state, isCurrentRefresh);
+        }
+    } catch (error) {
+        if (isCurrentRefresh()) {
+            state.withdrawalError = error instanceof Error ? error.message : String(error);
         }
     }
 }

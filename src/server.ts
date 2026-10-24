@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
+    buildFantasyAccountIdentity,
+    registerFantasyAccountIdentity,
+} from "./fantasy-account-identity.js";
+import {
     calculateChallengeLineupPoints,
     getChallengeGameweek,
     getFantasyCurrentMonthGameweeks,
@@ -17,6 +21,7 @@ import {
 import { getFantasyPlayerNews, getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
 import { AUTHORITATIVE_CONVERSION_POLICY, previewGameCreditConversion } from "./conversion-policy.js";
 import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
+import { createWithdrawalRoutes, startWithdrawalQueueReconciler } from "./withdrawal-routes.js";
 import {
     clearFantasySquad,
     confirmFantasySquad,
@@ -58,6 +63,7 @@ const rootDir = path.resolve(__dirname, "..");
 const runningInCloudFunction = Boolean(process.env.K_SERVICE || process.env.FUNCTIONS_EMULATOR);
 
 app.use(express.json());
+app.use("/api/withdrawals", createWithdrawalRoutes());
 if (!runningInCloudFunction) {
     app.use(express.static(path.join(rootDir, "public")));
 }
@@ -828,14 +834,17 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'private, no-store');
 
     try {
-        const walletRef = getFirestoreDb()
+        const db = getFirestoreDb();
+        const identity = buildFantasyAccountIdentity(res.locals.firebaseUser);
+        await registerFantasyAccountIdentity(db, identity);
+        const walletRef = db
             .collection('users')
             .doc(userId)
             .collection('wallets')
             .doc('primary');
         const walletSnapshot = await walletRef.get();
         if (!walletSnapshot.exists) {
-            return res.status(200).json({ success: true, exists: false, wallet: null });
+            return res.status(200).json({ success: true, identity, exists: false, wallet: null });
         }
 
         const storedWallet = walletSnapshot.data() || {};
@@ -862,7 +871,7 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
             Number.isSafeInteger(storedWallet.fundedCoins) ? storedWallet.fundedCoins : 0,
         );
 
-        return res.status(200).json({ success: true, exists: true, wallet });
+        return res.status(200).json({ success: true, identity, exists: true, wallet });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
@@ -1916,6 +1925,7 @@ export default app;
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     app.listen(port, () => {
         console.log(`Express server listening on http://localhost:${port}`);
+        startWithdrawalQueueReconciler();
         try {
             const routes: string[] = [];
             app._router.stack.forEach((layer: any) => {

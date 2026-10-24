@@ -11,7 +11,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return signedIn() && exists(/databases/$(database)/documents/admins/roles/$(request.auth.uid)) && get(/databases/$(database)/documents/admins/roles/$(request.auth.uid)).data.role == 'admin';
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/roles/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/roles/members/$(request.auth.uid)).data.role == 'admin';
     }
 
     match /epl_players/{playerId} {
@@ -118,6 +120,10 @@ service cloud.firestore {
     match /leaderboard/{docId} {
       allow read: if signedIn();
       allow create, update, delete: if isAdmin();
+    }
+
+    match /fantasy_account_registry/{uid} {
+      allow read, write: if false;
     }
 
   }
