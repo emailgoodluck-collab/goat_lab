@@ -14,7 +14,7 @@ import {
     resolveChallengeScore,
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
-import { getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
+import { getFantasyPlayerNews, getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
 import { AUTHORITATIVE_CONVERSION_POLICY, previewGameCreditConversion } from "./conversion-policy.js";
 import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
 import {
@@ -355,8 +355,19 @@ type NewsItem = { title: string; url: string; source: string; publishedAt: strin
 
 app.get("/api/news", async (_req: Request, res: Response) => {
     const feedUrl = process.env.SPORTS_NEWS_FEED_URL?.trim();
-    if (!feedUrl || !/^https:\/\//i.test(feedUrl)) {
-        return res.status(503).json({ error: "news_feed_not_configured", articles: [] });
+    if (!feedUrl) {
+        try {
+            const articles = await getFantasyPlayerNews();
+            res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+            return res.json({ articles, updatedAt: new Date().toISOString() });
+        } catch (error) {
+            console.error("Official FPL player news could not be loaded:", error);
+            return res.status(503).json({ error: "news_feed_unavailable", articles: [] });
+        }
+    }
+    if (!/^https:\/\//i.test(feedUrl)) {
+        console.error("SPORTS_NEWS_FEED_URL must use HTTPS.");
+        return res.status(503).json({ error: "invalid_news_feed_configuration", articles: [] });
     }
 
     try {

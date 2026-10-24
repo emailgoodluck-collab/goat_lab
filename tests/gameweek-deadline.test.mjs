@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseNextGameweekDeadline } from "../dist/fpl-sync.js";
+import { parseFantasyPlayerNews, parseNextGameweekDeadline } from "../dist/fpl-sync.js";
 
 test("uses the official next gameweek and normalizes its deadline to UTC", () => {
   assert.deepEqual(
@@ -24,4 +24,45 @@ test("rejects bootstrap payloads that do not provide a valid next deadline", () 
     () => parseNextGameweekDeadline({ events: [{ id: 8, is_next: true, deadline_time: "soon" }] }),
     /invalid deadline/,
   );
+});
+
+test("parses attributed official player updates and sorts newest first", () => {
+  assert.deepEqual(
+    parseFantasyPlayerNews({
+      elements: [
+        {
+          id: 10,
+          web_name: "Player One",
+          news: "An older availability update.",
+          news_added: "2026-10-20T12:00:00Z",
+        },
+        {
+          id: 20,
+          web_name: "Player Two",
+          news: "A newer availability update.",
+          news_added: "2026-10-22T12:00:00Z",
+        },
+        { id: 30, web_name: "Player Three", news: "   " },
+        { id: 40, web_name: "", news: "Missing player name." },
+      ],
+    }),
+    [
+      {
+        title: "Player Two: A newer availability update.",
+        url: "https://fantasy.premierleague.com/players/20",
+        source: "Fantasy Premier League",
+        publishedAt: "2026-10-22T12:00:00.000Z",
+      },
+      {
+        title: "Player One: An older availability update.",
+        url: "https://fantasy.premierleague.com/players/10",
+        source: "Fantasy Premier League",
+        publishedAt: "2026-10-20T12:00:00.000Z",
+      },
+    ],
+  );
+});
+
+test("rejects player-news payloads without a player registry", () => {
+  assert.throws(() => parseFantasyPlayerNews({}), /missing its player registry/);
 });

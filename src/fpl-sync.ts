@@ -4,6 +4,7 @@ interface FplPlayer {
     id: number;
     first_name: string;
     second_name: string;
+    web_name?: string;
     element_type: number;
     team: number;
     now_cost: number;
@@ -12,6 +13,8 @@ interface FplPlayer {
     form: string;
     points_per_game: string;
     total_points: number;
+    news?: string;
+    news_added?: string | null;
 }
 
 interface FplBootstrapResponse {
@@ -24,6 +27,13 @@ export interface NextGameweekDeadline {
     gameweek: number;
     name: string;
     deadlineTime: string;
+}
+
+export interface FantasyPlayerNews {
+    title: string;
+    url: string;
+    source: string;
+    publishedAt: string;
 }
 
 const POSITION_BY_ELEMENT: Record<number, string> = {
@@ -78,6 +88,51 @@ export async function getNextGameweekDeadline(): Promise<NextGameweekDeadline> {
     });
     if (!response.ok) throw new Error(`FPL API returned HTTP ${response.status}.`);
     return parseNextGameweekDeadline(await response.json());
+}
+
+export function parseFantasyPlayerNews(value: unknown): FantasyPlayerNews[] {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("FPL bootstrap response is missing its player registry.");
+    }
+
+    const elements = (value as { elements?: unknown }).elements;
+    if (!Array.isArray(elements)) {
+        throw new Error("FPL bootstrap response is missing its player registry.");
+    }
+
+    return elements.flatMap((entry): FantasyPlayerNews[] => {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
+        const player = entry as Record<string, unknown>;
+        if (!Number.isSafeInteger(player.id) || (player.id as number) <= 0) return [];
+
+        const name = typeof player.web_name === "string" ? player.web_name.trim() : "";
+        const news = typeof player.news === "string" ? player.news.trim() : "";
+        if (!name || !news) return [];
+
+        const added = typeof player.news_added === "string" && Number.isFinite(Date.parse(player.news_added))
+            ? new Date(player.news_added).toISOString()
+            : "";
+
+        return [{
+            title: `${name}: ${news}`,
+            url: `https://fantasy.premierleague.com/players/${player.id}`,
+            source: "Fantasy Premier League",
+            publishedAt: added,
+        }];
+    }).sort((left, right) => {
+        if (!left.publishedAt) return right.publishedAt ? 1 : 0;
+        if (!right.publishedAt) return -1;
+        return right.publishedAt.localeCompare(left.publishedAt);
+    }).slice(0, 12);
+}
+
+export async function getFantasyPlayerNews(): Promise<FantasyPlayerNews[]> {
+    const response = await fetch("https://fantasy.premierleague.com/api/bootstrap-static/", {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`FPL API returned HTTP ${response.status}.`);
+    return parseFantasyPlayerNews(await response.json());
 }
 
 export async function syncPlayersToSql(): Promise<{ synced: number; updated: number; errors: string[] }> {
