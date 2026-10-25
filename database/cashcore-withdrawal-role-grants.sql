@@ -32,7 +32,8 @@ GRANT SELECT (
     status,
     tx_hash,
     confirmation_count,
-    last_error_code
+    last_error_code,
+    created_at
 ) ON TABLE withdrawal_requests TO gdf_withdrawal_api;
 
 GRANT INSERT (

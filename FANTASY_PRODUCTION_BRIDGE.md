@@ -63,3 +63,26 @@ npm test
 Database-backed integration checks additionally require a running PostgreSQL instance. Use `DATABASE_MIGRATION_URL` for schema setup and restricted `DATABASE_URL`/`WITHDRAWAL_DATABASE_URL` credentials for runtime; the Firebase emulator alone does not validate fantasy persistence.
 
 The emulator project is isolated from production. The current API change requires a Render release and the PostgreSQL schema migration; it does not require enabling Firebase billing or deploying Cloud Functions.
+`npm run test:withdrawal-integration` exercises authenticated request creation, exact ledger reservation and SQL queue projection, idempotent retries/conflicts, insufficient-balance and non-admin rejection, admin approval/rejection, and finality-gated ledger reconciliation. It requires Firebase Auth and Firestore emulators plus a disposable local PostgreSQL database; the test refuses non-loopback emulator/database endpoints and uses the demo project ID below.
+
+```powershell
+docker run -d --name goat-lab-withdrawal-test-db `
+  -e POSTGRES_HOST_AUTH_METHOD=trust `
+  -e POSTGRES_DB=goat_lab_withdrawal_test `
+  -p 127.0.0.1:55432:5432 postgres:16-alpine
+
+npx -y firebase-tools@latest emulators:start `
+  --only auth,firestore --project demo-goat-lab-withdrawal
+```
+
+In a third terminal:
+
+```powershell
+$env:GCLOUD_PROJECT = "demo-goat-lab-withdrawal"
+$env:FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099"
+$env:FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080"
+$env:WITHDRAWAL_TEST_ADMIN_DATABASE_URL = "postgres://postgres@127.0.0.1:55432/goat_lab_withdrawal_test"
+npm run test:withdrawal-integration
+```
+
+The test creates and removes uniquely named emulator users and a restricted SQL login. Its finality case sets a local queue row to `paid` with a test-only transaction hash; it does not run CashCore, access production balances, sign, broadcast, or establish that a real transfer occurred. Stop the database with `docker stop goat-lab-withdrawal-test-db` and stop emulators with Ctrl+C.
