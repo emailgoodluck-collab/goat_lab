@@ -43,10 +43,56 @@ test("shows a concise coin estimate and lets managers save payout details", () =
   assert.match(html, /data-action="convert-funded-coins"/);
   assert.doesNotMatch(html, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(html, /data-action="profile-save"/);
+  assert.match(html, /data-action="withdrawal-request"/);
+  assert.match(html, /Withdrawal history/);
   assert.match(html, /name="displayName"/);
   assert.match(html, /name="payoutAddress"/);
   assert.match(html, /BNB Smart Chain · BEP-20 USDT/);
   assert.match(html, /data-action="reveal-wallet-balance"/);
   assert.doesNotMatch(html, /Requests cannot currently be submitted|estimate does not enable a payout/);
   assert.match(html, /data-value="1,250"/);
+});
+
+test("does not display default zeroes as a saved wallet when the UID has no wallet record", () => {
+  const html = renderProfileRoute({
+    state: {
+      wallet: {
+        coins: 0,
+        fundedCoins: 0,
+        availableEarningsMinor: 0,
+      },
+      walletExists: false,
+      walletError: "",
+      profileError: "",
+      profileSaved: false,
+      profileSaving: false,
+      authenticated: true,
+      currentUserId: "manager-02",
+      accountIdentity: {
+        accountId: "manager-02",
+        email: "manager@example.com",
+        emailVerified: true,
+        projectId: "fantasy-edge-2hlqj",
+        signInProvider: "password",
+      },
+      account: {
+        displayName: "Manager",
+        bio: "",
+        payoutAddress: "",
+        payoutNetwork: "",
+        accountLock: "active",
+      },
+      guestId: "guest-02",
+    },
+    getProgressionLabel: () => "Novice",
+    getProgressionPercent: () => 0,
+  });
+
+  assert.match(html, /Account ID · manager-02/);
+  assert.match(html, /Sign-in email · manager@example\.com · verified/);
+  assert.match(html, /Firebase project · fantasy-edge-2hlqj/);
+  assert.match(html, /No wallet record is linked to this Firebase sign-in/);
+  assert.match(html, /data-value="—"/);
+  assert.match(html, /Available earnings: — USD/);
+  assert.doesNotMatch(html, /Available earnings: \$0\.00 USD/);
 });

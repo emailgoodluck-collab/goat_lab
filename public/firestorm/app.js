@@ -1,4 +1,4 @@
-import { createFirestormCore } from './core.js?v=20261023-live-competition-standings-1';
+import { createFirestormCore } from './core.js?v=20261024-account-wallet-identity-1';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
@@ -11,7 +11,7 @@ import {
 import { getAuthErrorMessage } from './auth-errors.js?v=20261009-email-auth-1';
 import { renderDraftRoute } from './views/draft.js?v=20261014-guest-draft-3';
 import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=20261015-banter-ground-2';
-import { renderProfileRoute } from './views/profile.js?v=20261022-conversion-policy-1';
+import { renderProfileRoute } from './views/profile.js?v=20261024-account-wallet-identity-1';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
 import { renderChallengeRoute } from './views/challenge.js?v=20261023-live-competition-standings-1';
 import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261005-scoring-1';
@@ -207,7 +207,10 @@ function getRoute() {
 
 function syncWalletBalanceDisplay() {
     const coins = core.state.wallet.coins;
-    const amount = coins === undefined || coins === null || coins === ''
+    const walletRecordAvailable = core.state.authenticated
+        && core.state.walletExists
+        && !core.state.walletError;
+    const amount = !walletRecordAvailable || coins === undefined || coins === null || coins === ''
         ? '—'
         : Number.isFinite(Number(coins)) && Number(coins) >= 0
             ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(coins))
@@ -649,6 +652,16 @@ document.addEventListener('submit', (event) => {
             payoutAddress: formData.get('payoutAddress'),
             payoutNetwork: formData.get('payoutNetwork'),
         });
+        return;
+    }
+
+    if (form.matches('[data-action="withdrawal-request"]')) {
+        event.preventDefault();
+        const amount = String(new FormData(form).get('amount') || '').trim();
+        const amountMinor = /^\d+(?:\.\d{1,2})?$/.test(amount)
+            ? Math.round(Number(amount) * 100)
+            : 0;
+        void core.requestWithdrawal(amountMinor);
     }
 });
 
@@ -686,6 +699,7 @@ void initializeFantasyAuth()
         subscribeFantasyAuthState((user) => {
             if ((authUser?.uid || null) === (user?.uid || null)) return;
             authUser = user;
+            walletBalanceVisible = false;
             authSessionError.textContent = '';
             authSessionError.hidden = true;
             renderAuthSession();

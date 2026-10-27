@@ -3,7 +3,7 @@ import { once } from "node:events";
 import test from "node:test";
 import app from "../dist/server.js";
 
-test("financial status and retired payout routes are not exposed", async () => {
+test("financial status remains protected and withdrawal routes require authentication", async () => {
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
 
@@ -41,10 +41,15 @@ test("financial status and retired payout routes are not exposed", async () => {
     assert.equal(rewardAllocationResponse.status, 404, "reward allocation must require operator reconciliation access");
     const managersResponse = await fetch(`${baseUrl}/api/fantasy/managers`);
     assert.equal(managersResponse.status, 401, "the manager directory must require an authenticated user");
+    const withdrawalRequestResponse = await fetch(`${baseUrl}/api/withdrawals/request`, { method: "POST" });
+    assert.equal(withdrawalRequestResponse.status, 401, "withdrawal requests must require an authenticated user");
+    const withdrawalReviewResponse = await fetch(`${baseUrl}/api/withdrawals/review`, { method: "POST" });
+    assert.equal(withdrawalReviewResponse.status, 401, "withdrawal review must require an authenticated user");
+    const withdrawalStatusResponse = await fetch(`${baseUrl}/api/withdrawals/me`);
+    assert.equal(withdrawalStatusResponse.status, 401, "withdrawal history must require an authenticated user");
 
     for (const route of [
       "/api/fantasy/yield/status",
-      "/api/withdrawals/request",
       "/api/arena/engagement",
       "/api/fantasy/me/wallet",
     ]) {

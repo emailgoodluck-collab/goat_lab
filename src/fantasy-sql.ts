@@ -212,6 +212,7 @@ const SEASON_KEY = process.env.FANTASY_SEASON_KEY?.trim() || "2026/27";
 const PLAYER_BATCH_SIZE = 250;
 const PLAYER_PARAMETER_COUNT = 14;
 let pool: Pool | undefined;
+let withdrawalPool: Pool | undefined;
 
 function getPool(): Pool {
     if (pool) return pool;
@@ -231,6 +232,30 @@ function getPool(): Pool {
         console.error("Idle Goal Diggers SQL connection error:", error);
     });
     return pool;
+}
+
+export function getFantasySqlPool(): Pool {
+    return getPool();
+}
+
+export function getWithdrawalSqlPool(): Pool {
+    if (withdrawalPool) return withdrawalPool;
+    const connectionString = process.env.WITHDRAWAL_DATABASE_URL?.trim();
+    if (!connectionString) {
+        throw new Error("WITHDRAWAL_DATABASE_URL is required for the withdrawal queue.");
+    }
+
+    withdrawalPool = new Pool({
+        connectionString,
+        ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: true } : undefined,
+        max: 4,
+        connectionTimeoutMillis: 5_000,
+        idleTimeoutMillis: 30_000,
+    });
+    withdrawalPool.on("error", (error) => {
+        console.error("Idle Goal Diggers withdrawal SQL connection error:", error);
+    });
+    return withdrawalPool;
 }
 
 const DEFAULT_USER_PROGRESS: FantasyUserProgress = {

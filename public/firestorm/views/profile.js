@@ -2,7 +2,11 @@ import { escapeHtml } from '../ui.js';
 
 export function renderProfileRoute(core) {
     const wallet = core.state.wallet;
-    const hasCoins = Object.prototype.hasOwnProperty.call(wallet, 'coins')
+    const walletRecordAvailable = core.state.authenticated
+        && core.state.walletExists
+        && !core.state.walletError;
+    const hasCoins = walletRecordAvailable
+        && Object.prototype.hasOwnProperty.call(wallet, 'coins')
         && Number.isFinite(Number(wallet.coins))
         && Number(wallet.coins) >= 0;
     const coins = hasCoins
@@ -11,10 +15,14 @@ export function renderProfileRoute(core) {
     const fundedCoins = Number.isSafeInteger(Number(wallet.fundedCoins)) && Number(wallet.fundedCoins) >= 0
         ? Number(wallet.fundedCoins)
         : 0;
-    const availableEarnings = Number.isSafeInteger(Number(wallet.availableEarningsMinor))
+    const availableEarnings = walletRecordAvailable
+        && Number.isSafeInteger(Number(wallet.availableEarningsMinor))
         && Number(wallet.availableEarningsMinor) >= 0
         ? (Number(wallet.availableEarningsMinor) / 100).toFixed(2)
-        : '0.00';
+        : '—';
+    const availableEarningsMinor = Number.isSafeInteger(Number(wallet.availableEarningsMinor))
+        ? Number(wallet.availableEarningsMinor)
+        : 0;
     const conversion = wallet.conversionPreview;
     const conversionText = conversion?.available
         ? `Funded balance: ${fundedCoins.toLocaleString()} credits · ${conversion.usdtAmount} USDT available for conversion.`
@@ -22,7 +30,24 @@ export function renderProfileRoute(core) {
     const canConvert = core.state.authenticated
         && fundedCoins >= Number(conversion?.minimumWithdrawalCredits || 1000)
         && !core.state.walletConverting;
-    const accountId = core.state.currentUserId || core.state.guestId;
+    const validPayoutAddress = core.state.account.payoutNetwork === 'bnb-smart-chain-bep20-usdt'
+        && /^0x[a-fA-F0-9]{40}$/.test(core.state.account.payoutAddress);
+    const canRequestWithdrawal = core.state.authenticated
+        && walletRecordAvailable
+        && availableEarningsMinor >= 300
+        && validPayoutAddress
+        && !core.state.withdrawalRequesting;
+    const identity = core.state.accountIdentity;
+    const accountId = identity?.accountId || core.state.currentUserId || core.state.guestId;
+    const requests = Array.isArray(core.state.withdrawalRequests) ? core.state.withdrawalRequests : [];
+    const withdrawalHistory = requests.length
+        ? `<ol class="withdrawal-history">${requests.map((request) => `
+            <li>
+                <span>$${(Number(request.amountMinor) / 100).toFixed(2)} USDT</span>
+                <strong>${escapeHtml(String(request.status || 'REQUESTED').replaceAll('_', ' '))}</strong>
+                ${request.txHash ? `<code>${escapeHtml(request.txHash)}</code>` : ''}
+            </li>`).join('')}</ol>`
+        : '<p class="panel-caption">No withdrawal requests yet.</p>';
 
     return `
         <section class="route-grid route-grid--profile">
@@ -41,6 +66,9 @@ export function renderProfileRoute(core) {
                         <div class="profile-state">Fantasy manager</div>
                         <h3>${escapeHtml(core.state.account.displayName)}</h3>
                         <p>Account ID · ${escapeHtml(accountId)}</p>
+                        ${identity?.email ? `<p>Sign-in email · ${escapeHtml(identity.email)}${identity.emailVerified ? ' · verified' : ''}</p>` : ''}
+                        ${identity?.projectId ? `<p>Firebase project · ${escapeHtml(identity.projectId)}</p>` : ''}
+                        ${identity?.signInProvider ? `<p>Last sign-in method · ${escapeHtml(identity.signInProvider)}</p>` : ''}
                     </div>
                 </div>
 
@@ -81,13 +109,16 @@ export function renderProfileRoute(core) {
                     <h2 id="claimedRevenueTitle">Coins</h2>
                 </div>
                 ${core.state.walletError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletError)}</p>` : ''}
+                ${core.state.authenticated && !core.state.walletError && !core.state.walletExists
+                    ? '<p class="panel-caption" role="status">No wallet record is linked to this Firebase sign-in. Check the email and Account ID above; no financial history has been moved.</p>'
+                    : ''}
                 <div class="claimed-balance">
                     <span class="claimed-balance__label">Coin balance</span>
                     <strong class="claimed-balance__value" data-value="${escapeHtml(coins)}" data-visible="false" data-coin-balance>••••</strong>
                     <button type="button" class="claimed-balance__toggle" data-action="reveal-wallet-balance"
                         aria-label="Reveal coin balance">Reveal</button>
                 </div>
-                <p class="panel-caption">Available earnings: $${escapeHtml(availableEarnings)} USD</p>
+                <p class="panel-caption">Available earnings: ${availableEarnings === '—' ? '—' : `$${escapeHtml(availableEarnings)}`} USD</p>
                 <p class="panel-caption">${escapeHtml(conversionText)}</p>
                 ${core.state.walletConversionError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletConversionError)}</p>` : ''}
                 ${core.state.walletConversionMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.walletConversionMessage)}</p>` : ''}
@@ -95,6 +126,26 @@ export function renderProfileRoute(core) {
                     ${canConvert ? '' : 'disabled'}>
                     ${core.state.walletConverting ? 'Converting…' : 'Convert funded coins'}
                 </button>
+                <hr>
+                <h3>Request a withdrawal</h3>
+                <p class="panel-caption">BEP-20 USDT on BNB Smart Chain only. Minimum $3.00. Requests reserve available earnings and require authorized review; they are not instant transfers.</p>
+                ${!validPayoutAddress && core.state.authenticated
+                    ? '<p class="panel-caption">Save a valid BNB Smart Chain payout address in your profile before requesting.</p>'
+                    : ''}
+                ${core.state.withdrawalError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.withdrawalError)}</p>` : ''}
+                ${core.state.withdrawalMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.withdrawalMessage)}</p>` : ''}
+                <form data-action="withdrawal-request">
+                    <label><span>Amount (USD)</span>
+                        <input name="amount" type="number" min="3.00" max="${escapeHtml(availableEarnings === '—' ? '0' : availableEarnings)}"
+                            step="0.01" inputmode="decimal" required
+                            ${canRequestWithdrawal ? '' : 'disabled'}>
+                    </label>
+                    <button type="submit" class="action-btn" ${canRequestWithdrawal ? '' : 'disabled'}>
+                        ${core.state.withdrawalRequesting ? 'Submitting…' : 'Request withdrawal'}
+                    </button>
+                </form>
+                <h3>Withdrawal history</h3>
+                ${withdrawalHistory}
             </aside>
         </section>
     `;
