@@ -1,4 +1,8 @@
-import { listConfirmedStartingPlayers, type ConfirmedStartingPlayer } from "./fantasy-sql.js";
+import {
+    listConfirmedStartingPlayers,
+    type ConfirmedStartingPlayer,
+    type FantasyGameweekWindow,
+} from "./fantasy-sql.js";
 
 export interface FplEvent {
     id: number;
@@ -7,6 +11,11 @@ export interface FplEvent {
     is_next?: boolean;
     finished: boolean;
     deadline_time?: string;
+}
+
+export interface FantasyGameweekContext {
+    event: FplEvent;
+    window: FantasyGameweekWindow;
 }
 
 export function selectRecentCompletedGameweeks(events: FplEvent[], count = 5): FplEvent[] {
@@ -76,6 +85,7 @@ export interface OfficialGameweekScores {
 
 let cachedLeaderboard: { expiresAt: number; value: FantasyLeaderboard } | null = null;
 let leaderboardRequest: Promise<FantasyLeaderboard> | null = null;
+let leaderboardGeneration = 0;
 let cachedGameweek: { expiresAt: number; value: FplEvent } | null = null;
 let gameweekRequest: Promise<FplEvent> | null = null;
 const officialScoresCache = new Map<number, { expiresAt: number; value: OfficialGameweekScores }>();
@@ -249,6 +259,74 @@ export function selectChallengeGameweek(events: FplEvent[]): FplEvent {
     return event;
 }
 
+export function selectFantasyPickGameweek(events: FplEvent[], now = new Date()): FplEvent {
+    const selectable = events
+        .filter((event) => !event.finished
+            && event.deadline_time
+            && Number.isFinite(Date.parse(event.deadline_time))
+            && Date.parse(event.deadline_time) > now.getTime())
+        .sort((left, right) => left.id - right.id);
+    return selectable.find((event) => event.is_current)
+        || selectable.find((event) => event.is_next)
+        || selectable[0]
+        || selectChallengeGameweek(events);
+}
+
+export function createFantasyGameweekContext(events: FplEvent[], gameweek: number): FantasyGameweekContext {
+    const event = events.find((candidate) => candidate.id === gameweek);
+    if (!event) throw new Error(`FPL gameweek ${gameweek} is unavailable.`);
+    if (!event.deadline_time || !Number.isFinite(Date.parse(event.deadline_time))) {
+        throw new Error(`FPL gameweek ${gameweek} is missing a valid deadline.`);
+    }
+
+    const previousEvent = events
+        .filter((candidate) => candidate.id < gameweek)
+        .sort((left, right) => right.id - left.id)[0];
+    const previousDeadline = previousEvent?.deadline_time
+        && Number.isFinite(Date.parse(previousEvent.deadline_time))
+        ? previousEvent.deadline_time
+        : event.deadline_time;
+
+    return {
+        event,
+        window: {
+            gameweekKey: String(event.id),
+            previousDeadline,
+            deadline: event.deadline_time,
+        },
+    };
+}
+
+async function loadFantasyGameweekContext(gameweek: number): Promise<FantasyGameweekContext> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    return createFantasyGameweekContext(bootstrap.events, gameweek);
+}
+
+export async function getFantasyGameweekContext(gameweek: number): Promise<FantasyGameweekContext> {
+    return loadFantasyGameweekContext(gameweek);
+}
+
+export async function getChallengeGameweekContext(): Promise<FantasyGameweekContext> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    const event = selectChallengeGameweek(bootstrap.events);
+    return createFantasyGameweekContext(bootstrap.events, event.id);
+}
+
+export async function getFantasyPickGameweekContext(now = new Date()): Promise<FantasyGameweekContext> {
+    const bootstrap = await fetchJson<FplBootstrapResponse>(
+        "https://fantasy.premierleague.com/api/bootstrap-static/",
+    );
+    if (!Array.isArray(bootstrap.events)) throw new Error("FPL bootstrap response is missing events.");
+    const event = selectFantasyPickGameweek(bootstrap.events, now);
+    return createFantasyGameweekContext(bootstrap.events, event.id);
+}
+
 async function loadCurrentGameweek(): Promise<FplEvent> {
     const bootstrap = await fetchJson<FplBootstrapResponse>(
         "https://fantasy.premierleague.com/api/bootstrap-static/",
@@ -307,7 +385,8 @@ async function loadLeaderboard(): Promise<FantasyLeaderboard> {
         pointsByPlayer.set(entry.id, points);
     }
 
-    const picks = await listConfirmedStartingPlayers();
+    const { window } = await getFantasyGameweekContext(event.id);
+    const picks = await listConfirmedStartingPlayers(window);
     const scores = calculateManagerGameweekScores(picks, pointsByPlayer);
     return {
         gameweek: event.id,
@@ -319,13 +398,22 @@ async function loadLeaderboard(): Promise<FantasyLeaderboard> {
 
 export async function getFantasyLeaderboard(): Promise<FantasyLeaderboard> {
     if (cachedLeaderboard && cachedLeaderboard.expiresAt > Date.now()) return cachedLeaderboard.value;
-    if (!leaderboardRequest) {
-        leaderboardRequest = loadLeaderboard().then((value) => {
-            cachedLeaderboard = { value, expiresAt: Date.now() + CACHE_DURATION_MS };
+    if (leaderboardRequest) return leaderboardRequest;
+    const generation = leaderboardGeneration;
+    const request = loadLeaderboard().then((value) => {
+            if (generation === leaderboardGeneration) {
+                cachedLeaderboard = { value, expiresAt: Date.now() + CACHE_DURATION_MS };
+            }
             return value;
         }).finally(() => {
-            leaderboardRequest = null;
+            if (leaderboardRequest === request) leaderboardRequest = null;
         });
-    }
-    return leaderboardRequest;
+    leaderboardRequest = request;
+    return request;
+}
+
+export function invalidateFantasyLeaderboardCache(): void {
+    leaderboardGeneration += 1;
+    cachedLeaderboard = null;
+    leaderboardRequest = null;
 }

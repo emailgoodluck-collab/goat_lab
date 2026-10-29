@@ -1,7 +1,7 @@
 import { getFantasyIdToken, getFantasyUser } from './auth.js?v=20261014-auth-session-race-2';
 import { buildAutoPick, normalizeStartingIds, toggleStartingId } from './lineup-selection.js?v=20261009-roster-lock-1';
 import { fetchWithTransientRetry } from './api-fetch.js?v=20261009-api-warmup-1';
-import { clearAccountSquadState } from './account-squad-state.js?v=20261013-account-roster-1';
+import { clearAccountSquadState } from './account-squad-state.js?v=20261028-weekly-lineup-1';
 import {
     currentSeasonKey,
     normalizeGame as normalizeGameState,
@@ -112,6 +112,12 @@ export function createFirestormCore() {
         communityLeaderboard: [],
         communityManagers: [],
         communityManagersError: '',
+        managerLineup: null,
+        managerLineupUserId: null,
+        managerLineupGameweek: null,
+        managerLineupLoading: false,
+        managerLineupError: '',
+        leaderboardGameweek: null,
         leaderboardGameweekName: '',
         leaderboardError: '',
         archiveGameweeks: [],
@@ -149,6 +155,8 @@ export function createFirestormCore() {
         game: normalizeGameState(DEFAULT_GAME),
         authenticated: false,
         gameweekPick: null,
+        gameweekWindow: null,
+        gameweekName: '',
         rosterLock: null,
         rosterLockSaving: false,
         autoPicking: false,
@@ -162,6 +170,8 @@ export function createFirestormCore() {
 
     const listeners = new Set();
     let refreshGeneration = 0;
+    let managerLineupGeneration = 0;
+    let gameweekDeadlineTimer = null;
     let progressionSaveQueue = Promise.resolve();
 
     function emit() {
@@ -821,6 +831,11 @@ export function createFirestormCore() {
 
     async function confirmLineup() {
         const user = await getFantasyUser();
+        if (isGameweekLocked()) {
+            state.lineupSelectionError = 'The gameweek deadline has passed. Your saved lineup is locked until the next gameweek.';
+            emit();
+            return;
+        }
         if (!state.rosterLock) {
             appendSystem('Lock your 15-player season squad before confirming a weekly lineup.');
             emit();
@@ -863,6 +878,7 @@ export function createFirestormCore() {
 
             state.gameweekPick = {
                 gameweekKey: payload.gameweekKey || 'current',
+                gameweekName: payload.gameweekName || state.gameweekName,
                 playerIds,
                 startingPlayerIds,
                 formation: state.game.formation,
@@ -885,6 +901,7 @@ export function createFirestormCore() {
     function getLineupConfirmation() {
         const pick = state.gameweekPick;
         if (!pick || pick.status !== 'confirmed') return null;
+        if (isGameweekLocked()) return pick.confirmedAt;
         const sameIds = (left, right) => {
             const a = [...left].sort();
             const b = [...right].sort();
@@ -932,6 +949,11 @@ export function createFirestormCore() {
             emit();
             return;
         }
+        if (isGameweekLocked()) {
+            state.lineupSelectionError = 'The gameweek deadline has passed. Your saved lineup is locked until the next gameweek.';
+            emit();
+            return;
+        }
         state.game.formation = formation;
         syncStartingIds();
         if (!state.startingIds.includes(state.game.captainId)) state.game.captainId = null;
@@ -943,6 +965,11 @@ export function createFirestormCore() {
     function setCaptain(playerId) {
         if (!state.rosterLock) {
             appendSystem('Lock your season squad before setting a weekly captain.');
+            emit();
+            return;
+        }
+        if (isGameweekLocked()) {
+            state.lineupSelectionError = 'The gameweek deadline has passed. Your saved lineup is locked until the next gameweek.';
             emit();
             return;
         }
@@ -967,7 +994,8 @@ export function createFirestormCore() {
 
     function canConfirmLineup() {
         const starters = getStartingPlayers();
-        return Boolean(state.rosterLock)
+        return !isGameweekLocked()
+            && Boolean(state.rosterLock)
             && state.selectedIds.size === 15
             && starters.length === 11
             && starters.some((player) => player.id === state.game.captainId);
@@ -976,6 +1004,11 @@ export function createFirestormCore() {
     function toggleStartingPlayer(playerId) {
         if (!state.rosterLock) {
             state.lineupSelectionError = 'Lock your 15-player season squad before choosing a weekly starting XI.';
+            emit();
+            return false;
+        }
+        if (isGameweekLocked()) {
+            state.lineupSelectionError = 'The gameweek deadline has passed. Your saved lineup is locked until the next gameweek.';
             emit();
             return false;
         }
@@ -1003,6 +1036,30 @@ export function createFirestormCore() {
         return true;
     }
 
+    function isGameweekLocked() {
+        const deadline = Date.parse(state.gameweekWindow?.deadline || '');
+        return Number.isFinite(deadline) && Date.now() >= deadline;
+    }
+
+    function scheduleGameweekDeadline(deadline) {
+        if (gameweekDeadlineTimer) clearTimeout(gameweekDeadlineTimer);
+        const timestamp = Date.parse(deadline || '');
+        if (!Number.isFinite(timestamp)) return;
+        const delay = timestamp - Date.now();
+        if (delay <= 0) {
+            emit();
+            return;
+        }
+        gameweekDeadlineTimer = setTimeout(() => {
+            state.lineupSelectionError = 'The gameweek deadline has passed. Your saved lineup is now locked.';
+            if (state.authenticated) {
+                void refresh();
+            } else {
+                emit();
+            }
+        }, Math.min(delay + 10, 2_147_000_000));
+    }
+
     function getCommunityLeaderboard(count = 100) {
         return state.communityLeaderboard.slice(0, count).map((manager) => ({
             id: String(manager.userId),
@@ -1015,9 +1072,9 @@ export function createFirestormCore() {
         }));
     }
 
-    function setCommunityUser(userId) {
+    function setCommunityUser(userId, gameweek = state.leaderboardGameweek) {
         state.communityUserId = userId;
-        emit();
+        void loadManagerLineup(userId, gameweek);
     }
 
     async function postChat(text) {
@@ -1577,6 +1634,7 @@ export function createFirestormCore() {
         getProgressionLabel,
         getStartingPlayers,
         canConfirmLineup,
+        isGameweekLocked,
         canLockSeasonRoster,
         toggleStartingPlayer,
         getLineupConfirmation,
@@ -1685,10 +1743,19 @@ async function loadAuthenticatedSquad(state, getSelectedPlayers, isCurrentRefres
     const payload = await response.json();
     if (!isCurrentRefresh()) return;
     state.gameweekPick = payload.gameweekPick || null;
+    state.gameweekWindow = payload.gameweekWindow || null;
+    state.gameweekName = String(payload.gameweekName || '');
+    scheduleGameweekDeadline(state.gameweekWindow?.deadline);
     state.rosterLock = payload.rosterLock || null;
     if (state.gameweekPick) {
         state.game.formation = state.gameweekPick.formation;
         state.game.captainId = state.gameweekPick.captainId;
+        saveGame();
+    } else {
+        state.game.formation = '3-4-3';
+        state.game.captainId = null;
+        state.startingIds = normalizeStartingIds(getSelectedPlayers(), state.game.formation);
+        saveStartingIds();
         saveGame();
     }
     const ids = Array.isArray(payload.squad)

@@ -11,6 +11,9 @@ import {
 import {
     calculateChallengeLineupPoints,
     getChallengeGameweek,
+    getFantasyGameweekContext,
+    invalidateFantasyLeaderboardCache,
+    getFantasyPickGameweekContext,
     getFantasyCurrentMonthGameweeks,
     getFantasyLeaderboard,
     getOfficialGameweekScores,
@@ -35,6 +38,7 @@ import {
     getArchivedGameweekScores,
     getArchivedManagerGameweekScores,
     getFantasyChallenge,
+    getFantasyManagerGameweekPick,
     getFantasySquad,
     getFantasyUserProgress,
     getFantasyUserDisplayNames,
@@ -61,6 +65,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
 const runningInCloudFunction = Boolean(process.env.K_SERVICE || process.env.FUNCTIONS_EMULATOR);
+
+async function getGameweekEditContext() {
+    const { event, window } = await getFantasyPickGameweekContext();
+    return {
+        event,
+        window,
+        canEdit: Date.now() < Date.parse(window.deadline),
+    };
+}
 
 app.use(express.json());
 app.use("/api/withdrawals", createWithdrawalRoutes());
@@ -600,9 +613,15 @@ app.post('/api/fantasy/draft', async (req: Request, res: Response) => {
 
     try {
         const playerId = parsed.data.playerId;
-        const player = await draftFantasyPlayer(userId, playerId);
+        const { window, canEdit } = await getGameweekEditContext();
+        const player = await draftFantasyPlayer(userId, playerId, window, canEdit);
+        if (canEdit) invalidateFantasyLeaderboardCache();
 
-        return res.status(200).json({ success: true, message: 'Player drafted successfully', player });
+        return res.status(200).json({
+            success: true,
+            message: 'Player drafted successfully',
+            player,
+        });
     } catch (err: any) {
         const errorCode = getSquadPlayerError(err);
         if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
@@ -640,11 +659,13 @@ app.post('/api/fantasy/undraft', async (req: Request, res: Response) => {
 
     try {
         const playerId = parsed.data.playerId;
-        await undraftFantasyPlayer(userId, playerId);
+        const { window, canEdit } = await getGameweekEditContext();
+        await undraftFantasyPlayer(userId, playerId, window, canEdit);
+        if (canEdit) invalidateFantasyLeaderboardCache();
 
         return res.status(200).json({
             success: true,
-            message: 'Player undrafted successfully'
+            message: 'Player undrafted successfully',
         });
     } catch (err: any) {
         if (getSquadPlayerError(err) === 'player_not_drafted_by_user') {
@@ -663,7 +684,12 @@ app.post('/api/fantasy/squad/clear', async (req: Request, res: Response) => {
     if (!userId) return;
 
     try {
-        const clearedCount = await clearFantasySquad(userId);
+        const { window, canEdit } = await getGameweekEditContext();
+        const clearedCount = await clearFantasySquad(userId, window, canEdit);
+        if (clearedCount > 0 && canEdit) invalidateFantasyLeaderboardCache();
+        if (clearedCount === 0) {
+            return res.status(200).json({ success: true, clearedCount });
+        }
         return res.status(200).json({ success: true, clearedCount });
     } catch (err: any) {
         if (getSquadPlayerError(err) === 'season_roster_locked') {
@@ -684,7 +710,9 @@ app.post('/api/fantasy/squad/replace', async (req: Request, res: Response) => {
     }
 
     try {
-        await replaceFantasySquad(userId, parsed.data.playerIds);
+        const { window, canEdit } = await getGameweekEditContext();
+        await replaceFantasySquad(userId, parsed.data.playerIds, window, canEdit);
+        if (canEdit) invalidateFantasyLeaderboardCache();
         return res.status(200).json({ success: true, replaced: true });
     } catch (err: any) {
         const errorCode = getSquadPlayerError(err);
@@ -708,7 +736,9 @@ app.post('/api/fantasy/squad/lock', async (req: Request, res: Response) => {
     if (!userId) return;
 
     try {
-        const rosterLock = await lockFantasySeasonRoster(userId);
+        const { window, canEdit } = await getGameweekEditContext();
+        const rosterLock = await lockFantasySeasonRoster(userId, window, canEdit);
+        if (canEdit) invalidateFantasyLeaderboardCache();
         return res.status(200).json({ success: true, status: 'locked', rosterLock });
     } catch (err: any) {
         const errorCode = getSquadPlayerError(err);
@@ -739,7 +769,9 @@ app.post('/api/fantasy/transfer', async (req: Request, res: Response) => {
 
     try {
         const { outgoingPlayerId, incomingPlayerId } = parsed.data;
-        await transferFantasyPlayer(userId, outgoingPlayerId, incomingPlayerId);
+        const { window, canEdit } = await getGameweekEditContext();
+        await transferFantasyPlayer(userId, outgoingPlayerId, incomingPlayerId, window, canEdit);
+        if (canEdit) invalidateFantasyLeaderboardCache();
 
         return res.status(200).json({ success: true, outgoingPlayerId, incomingPlayerId });
     } catch (err: any) {
@@ -765,10 +797,12 @@ app.post('/api/fantasy/transfer', async (req: Request, res: Response) => {
 
 async function sendAuthenticatedSquad(req: Request, res: Response, userId: string) {
     try {
-        const result = await getFantasySquad(userId);
+        const { event, window } = await getGameweekEditContext();
+        const result = await getFantasySquad(userId, window);
         return res.status(200).json({
             success: true,
             userId,
+            gameweekName: event.name,
             ...result,
         });
     } catch (err: any) {
@@ -797,15 +831,27 @@ app.post('/api/fantasy/squad/confirm', async (req: Request, res: Response) => {
     }
 
     try {
+        const { event, window, canEdit } = await getGameweekEditContext();
+        if (!canEdit) {
+            return res.status(409).json({ success: false, error: 'gameweek_deadline_passed' });
+        }
         const confirmedAt = await confirmFantasySquad(
             userId,
             parsed.data.playerIds,
             parsed.data.startingPlayerIds,
             parsed.data.formation,
             parsed.data.captainId,
+            window,
         );
+        invalidateFantasyLeaderboardCache();
 
-        return res.status(200).json({ success: true, status: 'confirmed', confirmedAt });
+        return res.status(200).json({
+            success: true,
+            status: 'confirmed',
+            gameweekKey: window.gameweekKey,
+            gameweekName: event.name,
+            confirmedAt,
+        });
     } catch (err: any) {
         const errorCode = getSquadPlayerError(err);
         if (errorCode === 'player_not_found') return res.status(404).json({ success: false, error: errorCode });
@@ -1320,6 +1366,74 @@ app.get('/api/fantasy/leaderboard', async (req: Request, res: Response) => {
     }
 });
 
+app.get('/api/fantasy/managers/:managerId/gameweeks/:gameweek/lineup', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    const managerId = req.params.managerId;
+    const gameweek = Number(req.params.gameweek);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(managerId)
+        || !/^\d+$/.test(req.params.gameweek)
+        || !Number.isSafeInteger(gameweek)
+        || gameweek < 1) {
+        return res.status(400).json({ success: false, error: 'invalid_manager_gameweek' });
+    }
+
+    try {
+        const { event, window } = await getFantasyGameweekContext(gameweek);
+        const [pick, officialScores, namesById] = await Promise.all([
+            getFantasyManagerGameweekPick(managerId, window),
+            getOfficialGameweekScores(gameweek),
+            getFantasyUserDisplayNames([managerId]),
+        ]);
+        if (!pick) {
+            return res.status(404).json({ success: false, error: 'manager_lineup_not_found' });
+        }
+
+        const startingIds = new Set(pick.startingPlayerIds);
+        const missingStarter = pick.players.find(
+            (player) => startingIds.has(player.playerId)
+                && !officialScores.pointsByPlayer.has(player.fplPlayerId),
+        );
+        if (missingStarter) {
+            throw new Error(`Official points are missing for saved starter ${missingStarter.playerId}.`);
+        }
+        const players = pick.players.map((player) => {
+            const isStarting = startingIds.has(player.playerId);
+            const isCaptain = player.playerId === pick.captainId;
+            const points = officialScores.pointsByPlayer.get(player.fplPlayerId) ?? null;
+            return {
+                playerId: player.playerId,
+                name: player.name,
+                position: player.position,
+                team: player.team,
+                points,
+                isStarting,
+                isCaptain,
+                countedPoints: isStarting && points !== null ? points * (isCaptain ? 2 : 1) : 0,
+            };
+        });
+        const totalPoints = players.reduce((total, player) => total + player.countedPoints, 0);
+
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.status(200).json({
+            success: true,
+            managerId,
+            managerName: namesById.get(managerId) || 'Manager',
+            gameweek,
+            gameweekName: event.name,
+            isFinal: event.finished,
+            formation: pick.formation,
+            captainId: pick.captainId,
+            totalPoints,
+            players,
+        });
+    } catch (err) {
+        console.error(`/api/fantasy/managers/${managerId}/gameweeks/${gameweek}/lineup GET error:`, err);
+        return res.status(503).json({ success: false, error: 'manager_lineup_unavailable' });
+    }
+});
+
 app.get('/api/fantasy/competitions/standings', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
@@ -1682,7 +1796,8 @@ app.post('/api/fantasy/challenges/:challengeId/respond', async (req: Request, re
         let acceptanceData: ChallengeAcceptance | undefined;
         if (parsed.data.decision === 'accepted') {
             const gameweek = await getChallengeGameweek();
-            const confirmedPicks = await listConfirmedStartingPlayers();
+            const { window } = await getFantasyGameweekContext(gameweek.id);
+            const confirmedPicks = await listConfirmedStartingPlayers(window);
             const challengerLineup = confirmedPicks
                 .filter((pick) => pick.userId === challenge.challengerUid)
                 .map((pick) => ({ fplPlayerId: pick.fplPlayerId, isCaptain: pick.isCaptain }));

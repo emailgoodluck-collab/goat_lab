@@ -7,6 +7,8 @@ import {
   rankMonthlyManagerScores,
   resolveChallengeScore,
   selectChallengeGameweek,
+  selectFantasyPickGameweek,
+  createFantasyGameweekContext,
   selectFantasyMonthGameweeks,
   selectRecentCompletedGameweeks,
 } from "../dist/fantasy-scoring.js";
@@ -125,6 +127,44 @@ test("new challenges target the upcoming gameweek when the current week has fini
   const current = { id: 5, name: "Gameweek 5", is_current: true, finished: true, is_next: false };
   const next = { id: 6, name: "Gameweek 6", is_current: false, finished: false, is_next: true };
   assert.equal(selectChallengeGameweek([current, next]).id, 6);
+});
+
+test("gameweek selection moves to the next week after the current deadline", () => {
+  const events = [
+    {
+      id: 8,
+      name: "Gameweek 8",
+      is_current: true,
+      is_next: false,
+      finished: false,
+      deadline_time: "2026-10-23T17:30:00Z",
+    },
+    {
+      id: 9,
+      name: "Gameweek 9",
+      is_current: false,
+      is_next: true,
+      finished: false,
+      deadline_time: "2026-10-30T17:30:00Z",
+    },
+  ];
+
+  assert.equal(selectFantasyPickGameweek(events, new Date("2026-10-20T12:00:00Z")).id, 8);
+  assert.equal(selectFantasyPickGameweek(events, new Date("2026-10-24T12:00:00Z")).id, 9);
+});
+
+test("uses official adjacent gameweek deadlines to scope legacy current picks", () => {
+  const events = [
+    { id: 8, name: "Gameweek 8", is_current: true, is_next: false, finished: true, deadline_time: "2026-10-23T17:30:00Z" },
+    { id: 9, name: "Gameweek 9", is_current: false, is_next: true, finished: false, deadline_time: "2026-10-30T17:30:00Z" },
+  ];
+
+  assert.deepEqual(createFantasyGameweekContext(events, 9).window, {
+    gameweekKey: "9",
+    previousDeadline: "2026-10-23T17:30:00Z",
+    deadline: "2026-10-30T17:30:00Z",
+  });
+  assert.throws(() => createFantasyGameweekContext(events, 10), /unavailable/);
 });
 
 test("selects exactly the most recent completed gameweeks and excludes unfinished weeks", () => {

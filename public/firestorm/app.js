@@ -1,4 +1,4 @@
-import { createFirestormCore } from './core.js?v=20261024-account-wallet-identity-1';
+import { createFirestormCore } from './core.js?v=20261028-weekly-lineup-1';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
@@ -14,9 +14,9 @@ import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=202610
 import { renderProfileRoute } from './views/profile.js?v=20261024-account-wallet-identity-1';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
 import { renderChallengeRoute } from './views/challenge.js?v=20261023-live-competition-standings-1';
-import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261005-scoring-1';
-import { renderLineupRoute } from './views/lineup.js?v=20261014-guest-draft-3';
-import { renderHistoryRoute } from './views/history.js?v=20261022-manager-history-1';
+import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261028-manager-lineup-1';
+import { renderLineupRoute } from './views/lineup.js?v=20261028-weekly-lineup-1';
+import { renderHistoryRoute } from './views/history.js?v=20261028-manager-lineup-1';
 
 const ROUTES = {
     fantasy: renderFantasyHubRoute,
@@ -495,7 +495,12 @@ document.addEventListener('click', async (event) => {
     }
 
     if (name === 'focus-community-user') {
-        core.setCommunityUser(action.dataset.userId);
+        core.setCommunityUser(action.dataset.userId, action.dataset.gameweek);
+        return;
+    }
+
+    if (name === 'focus-manager-lineup') {
+        core.setCommunityUser(action.dataset.userId, action.dataset.gameweek);
         return;
     }
 

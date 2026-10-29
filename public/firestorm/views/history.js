@@ -1,4 +1,5 @@
 import { escapeHtml } from '../ui.js';
+import { renderManagerLineup } from './manager-lineup.js?v=20261028-manager-lineup-1';
 
 export function renderHistoryRoute(core) {
     const {
@@ -74,17 +75,25 @@ export function renderHistoryRoute(core) {
                         ${[...archiveManagers]
                             .sort((left, right) => left.managerRank - right.managerRank || right.weeklyPoints - left.weeklyPoints)
                             .map((manager) => `
-                                <div class="table-row ${manager.userId === core.state.currentUserId ? 'is-selected' : ''}">
+                                <button type="button"
+                                    class="table-row ${manager.userId === core.state.managerLineupUserId ? 'is-selected' : ''}"
+                                    data-action="focus-manager-lineup"
+                                    data-user-id="${escapeHtml(manager.userId)}"
+                                    data-gameweek="${archiveSelectedGameweek}">
                                     <span class="table-row__rank">#${manager.managerRank}</span>
                                     <span class="table-row__player">
                                         <strong>${escapeHtml(manager.name || 'Manager')}</strong>
-                                        <span>${manager.weeklyPoints} points this week</span>
+                                        <span>${manager.weeklyPoints} points this gameweek · View saved formation</span>
                                     </span>
                                     <span class="table-row__meta"><strong>${manager.cumulativePoints} cumulative</strong></span>
-                                </div>
+                                </button>
                             `).join('')}
                     </div>
                 ` : ''}
+                ${Boolean(archiveSelectedGameweek)
+                    && core.state.managerLineupGameweek === archiveSelectedGameweek
+                    ? renderManagerLineup(core.state)
+                    : ''}
                 ${!archiveLoading && !archiveManagerError && !archiveManagers.length
                     ? '<div class="empty-state">No manager scores are available for this gameweek.</div>'
                     : ''}

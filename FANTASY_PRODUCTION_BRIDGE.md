@@ -2,6 +2,12 @@
 
 Firebase Hosting serves the live Firestorm SPA, and the fantasy API is hosted on Render so it can use PostgreSQL without requiring Firebase Functions billing. This code snapshot also supports local development and Firebase Functions emulation.
 
+## Weekly fantasy picks and manager views
+
+Weekly picks are stored against the official numeric FPL gameweek. Team Selection targets the current gameweek until its official deadline, then advances to the next gameweek; the leaderboard continues scoring the current or most recently completed week. The API enforces the deadline, preserves a confirmed lineup snapshot when the season squad changes after lock, and invalidates the leaderboard cache when an editable pick changes. Older picks stored under the legacy `current` key are only associated with a numbered week when their confirmation timestamp falls between that week's official adjacent deadlines.
+
+The authenticated manager-lineup endpoint returns the saved formation, starting XI, substitutes, captain, and official per-player gameweek points. The leaderboard and gameweek history use that snapshot, not the manager's current season roster. Releasing these changes requires both the Render API and Firebase Hosting surfaces; the PostgreSQL schema is unchanged.
+
 ## API implementation
 
 - `src/server.ts` is the Express API used by the Render Docker service and local development.

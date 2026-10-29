@@ -1,4 +1,5 @@
 import { escapeHtml } from '../ui.js';
+import { renderManagerLineup } from './manager-lineup.js?v=20261028-manager-lineup-1';
 
 const FORMATIONS = ['3-4-3', '3-5-2', '4-3-3', '4-4-2', '4-5-1', '5-2-3', '5-3-2', '5-4-1'];
 
@@ -6,8 +7,33 @@ export function renderLineupRoute(core) {
     const starters = core.getStartingPlayers();
     const squad = core.getSelectedPlayers();
     const rosterLocked = Boolean(core.state.rosterLock);
+    const gameweekLocked = core.isGameweekLocked();
     const confirmedAt = core.getLineupConfirmation();
     const canConfirm = core.canConfirmLineup();
+    const savedPick = gameweekLocked && core.state.gameweekPick?.status === 'confirmed'
+        ? core.state.gameweekPick
+        : null;
+    const savedLineup = savedPick?.players?.length
+        ? {
+            managerLineup: {
+                managerName: 'Your',
+                gameweekName: core.state.gameweekName || 'Saved gameweek',
+                isFinal: false,
+                formation: savedPick.formation,
+                totalPoints: null,
+                isSnapshot: true,
+                players: savedPick.players.map((player) => ({
+                    ...player,
+                    isStarting: savedPick.startingPlayerIds.includes(player.playerId),
+                    isCaptain: player.playerId === savedPick.captainId,
+                    points: null,
+                    countedPoints: 0,
+                })),
+            },
+            managerLineupLoading: false,
+            managerLineupError: '',
+        }
+        : null;
     const lineupStatus = confirmedAt
         ? `Confirmed${core.state.authenticated ? '' : ' on this browser'} · ${new Date(confirmedAt).toLocaleString()}`
         : core.state.gameweekPick
@@ -24,7 +50,9 @@ export function renderLineupRoute(core) {
                     : 'Choose a formation, 11 starters, and a captain, then save the gameweek pick in this browser. Signing in switches to your separate account-backed squad; guest picks are not automatically transferred.'}</p>
             </header>
 
-            <article class="route-panel lineup-panel">
+            ${savedLineup
+                ? renderManagerLineup(savedLineup)
+                : `<article class="route-panel lineup-panel">
                 <div class="route-panel__head">
                     <div>
                         <p class="eyebrow">${rosterLocked ? 'Weekly team selection' : 'Season registration'}</p>
@@ -39,6 +67,16 @@ export function renderLineupRoute(core) {
                         <strong>Register your 15-player season squad first.</strong>
                         <span>Once it is locked, formation, starting players, and captain are managed here for each gameweek.</span>
                         <a class="action-btn" href="#draft" data-route="draft">Go to season squad</a>
+                    </div>
+                ` : `
+                ${gameweekLocked ? `
+                    <div class="roster-lock-required" role="status">
+                        <strong>${core.state.gameweekPick?.status === 'confirmed'
+                            ? 'This gameweek lineup is locked.'
+                            : 'The gameweek deadline has passed.'}</strong>
+                        <span>${core.state.gameweekPick?.status === 'confirmed'
+                            ? 'The saved lineup above is the exact team used for this gameweek. Season transfers do not rewrite it.'
+                            : 'No confirmed weekly lineup was saved before the official deadline. You can select a team for the next gameweek when it opens.'}</span>
                     </div>
                 ` : `
                 <div class="draft-summary lineup-budget">
@@ -100,7 +138,9 @@ export function renderLineupRoute(core) {
                     ? 'Saving gameweek pick...'
                     : core.state.authenticated ? 'Confirm gameweek pick' : 'Save gameweek pick on this device'}</button>
                 `}
+                `}
             </article>
+            `}
         </section>
     `;
 }

@@ -1,4 +1,5 @@
 import { escapeHtml } from '../ui.js';
+import { renderManagerLineup } from './manager-lineup.js?v=20261028-manager-lineup-1';
 
 export function renderLeaderboardRoute(core) {
     const leaders = core.getCommunityLeaderboard(100);
@@ -44,8 +45,7 @@ export function renderLeaderboardRoute(core) {
                                 <span>${user.weeklyPoints} gameweek points</span>
                             </span>
                             <span class="table-row__meta">
-                                <span>${user.points} total</span>
-                                <span>${'★'.repeat(user.stars)}${'☆'.repeat(10 - user.stars)}</span>
+                                <span>Rank #${user.managerRank}</span>
                             </span>
                         </button>
                     `).join('')}
@@ -65,11 +65,11 @@ export function renderLeaderboardRoute(core) {
                         <div><strong>${escapeHtml(featured.name)}</strong><span>Ranked manager</span></div>
                     </div>
                     <div class="metric-grid">
-                        <div><span>Global points</span><strong>${featured.points}</strong></div>
                         <div><span>This week</span><strong>${featured.weeklyPoints}</strong></div>
-                        <div><span>Progress</span><strong>${featured.stars}/10</strong></div>
+                        <div><span>Table rank</span><strong>#${featured.managerRank}</strong></div>
                     </div>
                 </article>
+                ${renderManagerLineup(core.state)}
             </aside>
         </section>
     `;

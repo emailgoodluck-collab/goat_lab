@@ -24,7 +24,7 @@ test("history view shows official player scores and archived manager performance
 
   assert.ok(markup.indexOf("FPL player 11") < markup.indexOf("FPL player 22"));
   assert.ok(markup.indexOf("First") < markup.indexOf("Second"));
-  assert.match(markup, /70 points this week/);
+  assert.match(markup, /70 points this gameweek/);
   assert.match(markup, /240 cumulative/);
   assert.match(markup, /captain counted twice/);
 });

@@ -78,6 +78,7 @@ test("formation selection renders only the registered squad", () => {
     getSelectedPlayers: () => squad,
     getLineupConfirmation: () => null,
     canConfirmLineup: () => true,
+    isGameweekLocked: () => false,
     getBudgetRemaining: () => 50,
     getSquadBudget: () => 200,
     renderPitchBoard: () => "<div>Pitch board</div>",
@@ -88,6 +89,42 @@ test("formation selection renders only the registered squad", () => {
   assert.match(lineup, /15\/15 squad · 11\/11 starting/);
   assert.match(lineup, /Squad player 1/);
   assert.doesNotMatch(lineup, /Lobby-only player/);
+});
+
+test("locked gameweek renders its saved player snapshot instead of the changed season squad", () => {
+  const core = makeLineupCore(true);
+  const savedPlayers = core.getSelectedPlayers().map((player, index) => ({
+    ...player,
+    id: `saved_${index + 1}`,
+    playerId: `saved_${index + 1}`,
+    name: `Saved player ${index + 1}`,
+  }));
+  core.state.gameweekName = "Gameweek 9";
+  core.state.gameweekPick = {
+    status: "confirmed",
+    gameweekKey: "9",
+    formation: "3-4-3",
+    captainId: "saved_1",
+    playerIds: savedPlayers.map((player) => player.playerId),
+    startingPlayerIds: savedPlayers.slice(0, 11).map((player) => player.playerId),
+    players: savedPlayers,
+  };
+  core.isGameweekLocked = () => true;
+  core.getSelectedPlayers = () => [{
+    id: "replacement",
+    name: "Current season replacement",
+    position: "FW",
+    team: "NEW",
+  }];
+  core.getStartingPlayers = () => [];
+
+  const lineup = renderLineupRoute(core);
+
+  assert.match(lineup, /Your saved formation/);
+  assert.match(lineup, /Saved player 1/);
+  assert.doesNotMatch(lineup, /Current season replacement/);
+  assert.doesNotMatch(lineup, /data-action="confirm-lineup"/);
+  assert.doesNotMatch(lineup, /data-action="toggle-starting-player"/);
 });
 
 function makeDraftCore(authenticated) {
@@ -146,6 +183,7 @@ function makeLineupCore(authenticated) {
     getSelectedPlayers: () => squad,
     getLineupConfirmation: () => null,
     canConfirmLineup: () => true,
+    isGameweekLocked: () => false,
     getBudgetRemaining: () => 50,
     getSquadBudget: () => 200,
     renderPitchBoard: () => "<div>Pitch board</div>",
