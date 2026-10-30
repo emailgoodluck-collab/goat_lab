@@ -131,6 +131,23 @@ export interface FantasyChallenge {
     finalizedAt?: string;
 }
 
+export type FantasyEngagementEventType =
+    | "forum_post"
+    | "forum_reply"
+    | "challenge_created"
+    | "challenge_responded";
+
+export interface FantasyEngagementSummary {
+    totalEvents: number;
+    eventsThisMonth: number;
+    byType: Record<FantasyEngagementEventType, number>;
+}
+
+export interface FantasyEngagementAllocationInput {
+    userId: string;
+    units: number;
+}
+
 export interface ConfirmedChallengePick {
     fplPlayerId: number;
     isCaptain: boolean;
@@ -386,6 +403,20 @@ async function inTransaction<T>(operation: (client: PoolClient) => Promise<T>): 
     } finally {
         client.release();
     }
+}
+
+async function addFantasyEngagementEvent(
+    client: PoolClient,
+    userId: string,
+    eventType: FantasyEngagementEventType,
+    referenceId: string,
+): Promise<void> {
+    await client.query(
+        `INSERT INTO fantasy_engagement_events (user_id, event_type, reference_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, event_type, reference_id) DO NOTHING`,
+        [userId, eventType, referenceId],
+    );
 }
 
 async function lockUser(client: PoolClient, userId: string): Promise<void> {
@@ -1158,14 +1189,73 @@ export async function createFantasyForumPost(input: {
     room: string;
     text: string;
 }): Promise<FantasyForumPost> {
-    const result = await getPool().query<ForumPostRow>(
-        `INSERT INTO fantasy_forum_posts (id, author_id, author_name, room, text)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, author_id, author_name, manager_rank, weekly_points, room, text,
-                   reply_count, created_at, updated_at`,
-        [randomUUID(), input.authorId, input.authorName, input.room, input.text],
+    return inTransaction(async (client) => {
+        const id = randomUUID();
+        const result = await client.query<ForumPostRow>(
+            `INSERT INTO fantasy_forum_posts (id, author_id, author_name, room, text)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING id, author_id, author_name, manager_rank, weekly_points, room, text,
+                       reply_count, created_at, updated_at`,
+            [id, input.authorId, input.authorName, input.room, input.text],
+        );
+        await addFantasyEngagementEvent(client, input.authorId, "forum_post", id);
+        return mapForumPost(result.rows[0]);
+    });
+}
+
+export async function getFantasyEngagementSummary(userId: string): Promise<FantasyEngagementSummary> {
+    const result = await getPool().query<{
+        event_type: FantasyEngagementEventType;
+        total_events: number;
+        events_this_month: number;
+    }>(
+        `SELECT event_type,
+                COUNT(*)::integer AS total_events,
+                COUNT(*) FILTER (
+                    WHERE created_at >= date_trunc('month', now())
+                )::integer AS events_this_month
+         FROM fantasy_engagement_events
+         WHERE user_id = $1
+         GROUP BY event_type`,
+        [userId],
     );
-    return mapForumPost(result.rows[0]);
+    const byType: FantasyEngagementSummary["byType"] = {
+        forum_post: 0,
+        forum_reply: 0,
+        challenge_created: 0,
+        challenge_responded: 0,
+    };
+    let totalEvents = 0;
+    let eventsThisMonth = 0;
+    for (const row of result.rows) {
+        byType[row.event_type] = row.total_events;
+        totalEvents += row.total_events;
+        eventsThisMonth += row.events_this_month;
+    }
+    return { totalEvents, eventsThisMonth, byType };
+}
+
+export async function getFantasyMonthlyEngagementUnits(
+    periodStart: Date,
+    periodEnd: Date,
+): Promise<FantasyEngagementAllocationInput[]> {
+    const result = await getPool().query<{ user_id: string; units: string }>(
+        `SELECT user_id, COUNT(*)::text AS units
+         FROM fantasy_engagement_events
+         WHERE event_type IN ('forum_post', 'forum_reply')
+           AND created_at >= $1
+           AND created_at < $2
+         GROUP BY user_id
+         ORDER BY user_id`,
+        [periodStart, periodEnd],
+    );
+    return result.rows.map(({ user_id, units }) => {
+        const parsedUnits = Number(units);
+        if (!Number.isSafeInteger(parsedUnits) || parsedUnits < 0) {
+            throw new Error("invalid_monthly_engagement_units");
+        }
+        return { userId: user_id, units: parsedUnits };
+    });
 }
 
 export async function forumPostExists(postId: string): Promise<boolean> {
@@ -1269,6 +1359,7 @@ export async function createFantasyForumReply(input: {
              WHERE id = $1`,
             [input.postId],
         );
+        await addFantasyEngagementEvent(client, input.authorId, "forum_reply", result.rows[0].id);
         return mapForumReply(result.rows[0]);
     });
 }
@@ -1280,21 +1371,25 @@ export async function createFantasyChallenge(input: {
     targetName: string;
     sourcePostId: string | null;
 }): Promise<FantasyChallenge> {
-    const result = await getPool().query<ChallengeRow>(
-        `INSERT INTO fantasy_challenges (
-            id, challenger_uid, challenger_name, target_uid, target_name, source_post_id, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
-         RETURNING *`,
-        [
-            randomUUID(),
-            input.challengerUid,
-            input.challengerName,
-            input.targetUid,
-            input.targetName,
-            input.sourcePostId,
-        ],
-    );
-    return mapChallenge(result.rows[0]);
+    return inTransaction(async (client) => {
+        const id = randomUUID();
+        const result = await client.query<ChallengeRow>(
+            `INSERT INTO fantasy_challenges (
+                id, challenger_uid, challenger_name, target_uid, target_name, source_post_id, status
+             ) VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+             RETURNING *`,
+            [
+                id,
+                input.challengerUid,
+                input.challengerName,
+                input.targetUid,
+                input.targetName,
+                input.sourcePostId,
+            ],
+        );
+        await addFantasyEngagementEvent(client, input.challengerUid, "challenge_created", id);
+        return mapChallenge(result.rows[0]);
+    });
 }
 
 export async function listFantasyChallenges(userId: string): Promise<{
@@ -1366,6 +1461,7 @@ export async function respondToFantasyChallenge(
                 acceptance ? JSON.stringify(acceptance.targetLineup) : null,
             ],
         );
+        await addFantasyEngagementEvent(client, targetUid, "challenge_responded", challengeId);
         return "updated";
     });
 }

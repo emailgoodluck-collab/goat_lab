@@ -140,3 +140,19 @@ CREATE INDEX IF NOT EXISTS fantasy_challenges_challenger_created_idx
 
 CREATE INDEX IF NOT EXISTS fantasy_challenges_target_created_idx
     ON fantasy_challenges (target_uid, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS fantasy_engagement_events (
+    user_id text NOT NULL,
+    event_type text NOT NULL CHECK (event_type IN (
+        'forum_post',
+        'forum_reply',
+        'challenge_created',
+        'challenge_responded'
+    )),
+    reference_id text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, event_type, reference_id)
+);
+
+CREATE INDEX IF NOT EXISTS fantasy_engagement_user_created_idx
+    ON fantasy_engagement_events (user_id, created_at DESC);

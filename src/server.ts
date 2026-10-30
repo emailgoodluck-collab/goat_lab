@@ -22,8 +22,13 @@ import {
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
 import { getFantasyPlayerNews, getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
-import { AUTHORITATIVE_CONVERSION_POLICY, previewGameCreditConversion } from "./conversion-policy.js";
+import {
+    AUTHORITATIVE_CONVERSION_POLICY,
+    convertGameCreditsToUsdMinor,
+    previewGameCreditConversion,
+} from "./conversion-policy.js";
 import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
+import { allocateEngagementPool } from "./engagement-allocation.js";
 import { createWithdrawalRoutes, startWithdrawalQueueReconciler } from "./withdrawal-routes.js";
 import {
     clearFantasySquad,
@@ -38,6 +43,8 @@ import {
     getArchivedGameweekScores,
     getArchivedManagerGameweekScores,
     getFantasyChallenge,
+    getFantasyEngagementSummary,
+    getFantasyMonthlyEngagementUnits,
     getFantasyManagerGameweekPick,
     getFantasySquad,
     getFantasyUserProgress,
@@ -172,12 +179,24 @@ const rewardFundingSchema = z.object({
     amountMinor: z.number().int().positive().max(1_000_000_000),
     sourceType: z.enum(["cleared_net_revenue", "treasury_reserve"]),
     sourceReference: z.string().trim().min(4).max(256),
+    engagementPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+}).superRefine((funding, context) => {
+    if (funding.sourceType === "cleared_net_revenue" && !funding.engagementPeriod) {
+        context.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["engagementPeriod"],
+            message: "cleared_net_revenue funding requires its closed UTC engagement period",
+        });
+    }
 });
 const rewardAllocationSchema = z.object({
     referenceId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
     userId: z.string().min(1).max(128),
     amountMinor: z.number().int().positive().max(1_000_000_000),
     allocationBasis: z.string().trim().min(1).max(128),
+});
+const engagementPeriodSchema = z.object({
+    period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
 });
 const progressArcadeAnswerSchema = z.object({
     choiceId: z.string().min(1).max(64),
@@ -883,14 +902,38 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
         const db = getFirestoreDb();
         const identity = buildFantasyAccountIdentity(res.locals.firebaseUser);
         await registerFantasyAccountIdentity(db, identity);
+        const userRef = db.collection('users').doc(userId);
         const walletRef = db
             .collection('users')
             .doc(userId)
             .collection('wallets')
             .doc('primary');
-        const walletSnapshot = await walletRef.get();
+        const [walletSnapshot, ledgerSnapshot] = await Promise.all([
+            walletRef.get(),
+            userRef.collection('ledger_entries').orderBy('createdAt', 'desc').limit(50).get(),
+        ]);
+        const ledgerEntries = ledgerSnapshot.docs.map((entry) => {
+            const data = entry.data();
+            return {
+                id: entry.id,
+                type: typeof data.type === 'string' ? data.type : 'UNKNOWN',
+                source: typeof data.source === 'string' ? data.source : null,
+                referenceId: typeof data.referenceId === 'string' ? data.referenceId : null,
+                amountMinor: Number.isSafeInteger(data.amountMinor) ? data.amountMinor : 0,
+                coinsConverted: Number.isSafeInteger(data.coinsConverted) ? data.coinsConverted : null,
+                currency: typeof data.currency === 'string' ? data.currency : 'USD',
+                currencyExponent: Number.isInteger(data.currencyExponent) ? data.currencyExponent : 2,
+                createdAt: typeof data.createdAt === 'string' ? data.createdAt : null,
+            };
+        });
         if (!walletSnapshot.exists) {
-            return res.status(200).json({ success: true, identity, exists: false, wallet: null });
+            return res.status(200).json({
+                success: true,
+                identity,
+                exists: false,
+                wallet: null,
+                ledgerEntries,
+            });
         }
 
         const storedWallet = walletSnapshot.data() || {};
@@ -916,11 +959,37 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
         wallet.conversionPreview = previewGameCreditConversion(
             Number.isSafeInteger(storedWallet.fundedCoins) ? storedWallet.fundedCoins : 0,
         );
+        const visibleCoins = Number.isSafeInteger(storedWallet.coins) && storedWallet.coins >= 0
+            ? storedWallet.coins
+            : 0;
+        const availableEarningsMinor = Number.isSafeInteger(storedWallet.availableEarningsMinor)
+            && storedWallet.availableEarningsMinor >= 0
+            ? storedWallet.availableEarningsMinor
+            : 0;
+        wallet.withdrawalCapacityMinor = availableEarningsMinor
+            + (visibleCoins > 0 ? convertGameCreditsToUsdMinor(visibleCoins) : 0);
+        if (!Number.isSafeInteger(wallet.withdrawalCapacityMinor)) {
+            throw new Error("withdrawal_capacity_overflow");
+        }
 
-        return res.status(200).json({ success: true, identity, exists: true, wallet });
+        return res.status(200).json({ success: true, identity, exists: true, wallet, ledgerEntries });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
+    }
+});
+
+app.get('/api/fantasy/me/engagement', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    try {
+        const activity = await getFantasyEngagementSummary(userId);
+        return res.status(200).json({ success: true, activity });
+    } catch (err) {
+        console.error('/api/fantasy/me/engagement GET error:', err);
+        return respondWithFantasySqlError(res, err, 'Failed to fetch engagement activity');
     }
 });
 
@@ -1021,36 +1090,67 @@ app.post('/api/rewards/fund', async (req: Request, res: Response) => {
     if (!parsed.success) {
         return res.status(400).json({ success: false, error: 'invalid_reward_funding' });
     }
+    if (parsed.data.engagementPeriod) {
+        const [yearText, monthText] = parsed.data.engagementPeriod.split('-');
+        const periodEnd = new Date(Date.UTC(Number(yearText), Number(monthText), 1));
+        const currentMonthStart = new Date();
+        currentMonthStart.setUTCDate(1);
+        currentMonthStart.setUTCHours(0, 0, 0, 0);
+        if (periodEnd > currentMonthStart) {
+            return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
+        }
+    }
 
     try {
         const db = getFirestoreDb();
         const poolRef = db.collection('reward_pools').doc('primary');
+        const engagementPoolRef = parsed.data.engagementPeriod
+            ? db.collection('engagement_reward_pools').doc(parsed.data.engagementPeriod)
+            : null;
+        const engagementSettlementRef = parsed.data.engagementPeriod
+            ? db.collection('engagement_reward_settlements').doc(parsed.data.engagementPeriod)
+            : null;
         const eventRef = db.collection('reward_funding_events').doc(parsed.data.referenceId);
         const sourceKey = createHash('sha256')
             .update(`${parsed.data.sourceType}:${parsed.data.sourceReference}`)
             .digest('hex');
         const sourceRef = db.collection('reward_funding_sources').doc(sourceKey);
-        let result: { availableMinor: number; alreadyRecorded: boolean } | undefined;
+        let result: {
+            availableMinor: number;
+            engagementAvailableMinor: number;
+            alreadyRecorded: boolean;
+        } | undefined;
         await db.runTransaction(async (transaction) => {
             const [eventSnapshot, sourceSnapshot, poolSnapshot] = await Promise.all([
                 transaction.get(eventRef),
                 transaction.get(sourceRef),
                 transaction.get(poolRef),
             ]);
+            const engagementPoolSnapshot = engagementPoolRef
+                ? await transaction.get(engagementPoolRef)
+                : null;
+            const engagementSettlementSnapshot = engagementSettlementRef
+                ? await transaction.get(engagementSettlementRef)
+                : null;
             if (eventSnapshot.exists) {
                 const event = eventSnapshot.data() || {};
                 if (event.amountMinor !== parsed.data.amountMinor
                     || event.sourceReference !== parsed.data.sourceReference
-                    || event.sourceType !== parsed.data.sourceType) {
+                    || event.sourceType !== parsed.data.sourceType
+                    || event.engagementPeriod !== parsed.data.engagementPeriod) {
                     throw new Error('funding_reference_conflict');
                 }
                 result = {
                     availableMinor: Number(poolSnapshot.data()?.availableMinor ?? 0),
+                    engagementAvailableMinor: Number(poolSnapshot.data()?.engagementAvailableMinor ?? 0),
                     alreadyRecorded: true,
                 };
                 return;
             }
             if (sourceSnapshot.exists) throw new Error('funding_source_already_recorded');
+            if (engagementSettlementSnapshot?.exists) {
+                throw new Error('engagement_period_already_settled');
+            }
 
             const current = Number(poolSnapshot.data()?.availableMinor ?? 0);
             if (!Number.isSafeInteger(current) || current < 0
@@ -1059,8 +1159,36 @@ app.post('/api/rewards/fund', async (req: Request, res: Response) => {
             }
             const now = new Date().toISOString();
             const availableMinor = current + parsed.data.amountMinor;
+            const currentEngagement = Number(poolSnapshot.data()?.engagementAvailableMinor ?? 0);
+            if (!Number.isSafeInteger(currentEngagement) || currentEngagement < 0) {
+                throw new Error('invalid_engagement_reward_pool_balance');
+            }
+            const engagementAvailableMinor = parsed.data.sourceType === 'cleared_net_revenue'
+                ? currentEngagement + parsed.data.amountMinor
+                : currentEngagement;
+            if (!Number.isSafeInteger(engagementAvailableMinor)) {
+                throw new Error('invalid_engagement_reward_pool_balance');
+            }
+            if (parsed.data.sourceType === 'cleared_net_revenue') {
+                if (!engagementPoolRef || !engagementPoolSnapshot) {
+                    throw new Error('engagement_revenue_period_required');
+                }
+                const monthlyAvailableMinor = Number(engagementPoolSnapshot.data()?.availableMinor ?? 0);
+                if (!Number.isSafeInteger(monthlyAvailableMinor) || monthlyAvailableMinor < 0
+                    || !Number.isSafeInteger(monthlyAvailableMinor + parsed.data.amountMinor)) {
+                    throw new Error('invalid_monthly_engagement_pool_balance');
+                }
+                transaction.set(engagementPoolRef, {
+                    period: parsed.data.engagementPeriod,
+                    availableMinor: monthlyAvailableMinor + parsed.data.amountMinor,
+                    currency: 'USD',
+                    currencyExponent: 2,
+                    updatedAt: new Date().toISOString(),
+                }, { merge: true });
+            }
             transaction.set(poolRef, {
                 availableMinor,
+                ...(parsed.data.sourceType === 'cleared_net_revenue' ? { engagementAvailableMinor } : {}),
                 currency: 'USD',
                 currencyExponent: 2,
                 updatedAt: now,
@@ -1079,7 +1207,7 @@ app.post('/api/rewards/fund', async (req: Request, res: Response) => {
                 amountMinor: parsed.data.amountMinor,
                 recordedAt: now,
             });
-            result = { availableMinor, alreadyRecorded: false };
+            result = { availableMinor, engagementAvailableMinor, alreadyRecorded: false };
         });
         return res.status(200).json({ success: true, pool: result });
     } catch (err) {
@@ -1088,6 +1216,9 @@ app.post('/api/rewards/fund', async (req: Request, res: Response) => {
         }
         if (err instanceof Error && err.message === 'funding_source_already_recorded') {
             return res.status(409).json({ success: false, error: 'funding_source_already_recorded' });
+        }
+        if (err instanceof Error && err.message === 'engagement_period_already_settled') {
+            return res.status(409).json({ success: false, error: 'engagement_period_already_settled' });
         }
         console.error('/api/rewards/fund error:', err);
         return respondWithFirestoreError(res, err, 'Failed to reconcile reward funding');
@@ -1136,10 +1267,21 @@ app.post('/api/rewards/allocate', async (req: Request, res: Response) => {
             if (!Number.isSafeInteger(availableMinor) || availableMinor < parsed.data.amountMinor) {
                 throw new Error('insufficient_reward_pool');
             }
+            const engagementAvailableMinor = Number(poolSnapshot.data()?.engagementAvailableMinor ?? 0);
+            if (!Number.isSafeInteger(engagementAvailableMinor) || engagementAvailableMinor < 0
+                || engagementAvailableMinor > availableMinor) {
+                throw new Error('invalid_engagement_reward_pool_balance');
+            }
+            if (availableMinor - engagementAvailableMinor < parsed.data.amountMinor) {
+                throw new Error('insufficient_reward_pool');
+            }
             const wallet = creditFundedCoins(walletSnapshot.data() || {}, parsed.data.amountMinor);
             const now = new Date().toISOString();
             const poolAvailableMinor = availableMinor - parsed.data.amountMinor;
-            transaction.set(poolRef, { availableMinor: poolAvailableMinor, updatedAt: now }, { merge: true });
+            transaction.set(poolRef, {
+                availableMinor: poolAvailableMinor,
+                updatedAt: now,
+            }, { merge: true });
             transaction.set(walletRef, { ...wallet, currency: 'USD', currencyExponent: 2, updatedAt: now }, { merge: true });
             transaction.create(eventRef, {
                 ...parsed.data,
@@ -1177,6 +1319,306 @@ app.post('/api/rewards/allocate', async (req: Request, res: Response) => {
         }
         console.error('/api/rewards/allocate error:', err);
         return respondWithFirestoreError(res, err, 'Failed to allocate funded reward');
+    }
+});
+
+app.post('/api/rewards/allocate-engagement-period', async (req: Request, res: Response) => {
+    if (!hasRewardReconciliationAccess(req)) return res.status(404).end();
+    const parsed = engagementPeriodSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_engagement_period' });
+    }
+
+    const [yearText, monthText] = parsed.data.period.split('-');
+    const year = Number(yearText);
+    const monthIndex = Number(monthText) - 1;
+    const periodStart = new Date(Date.UTC(year, monthIndex, 1));
+    const periodEnd = new Date(Date.UTC(year, monthIndex + 1, 1));
+    const currentMonthStart = new Date();
+    currentMonthStart.setUTCDate(1);
+    currentMonthStart.setUTCHours(0, 0, 0, 0);
+    if (periodEnd > currentMonthStart) {
+        return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
+    }
+
+    try {
+        const db = getFirestoreDb();
+        const poolRef = db.collection('reward_pools').doc('primary');
+        const settlementRef = db.collection('engagement_reward_settlements').doc(parsed.data.period);
+        const engagementPoolRef = db.collection('engagement_reward_pools').doc(parsed.data.period);
+        let settlement: {
+            status: string;
+            poolMinor: number;
+            totalUnits: number;
+        } | undefined;
+
+        await db.runTransaction(async (transaction) => {
+            const settlementSnapshot = await transaction.get(settlementRef);
+            if (settlementSnapshot.exists) {
+                const current = settlementSnapshot.data() || {};
+                settlement = {
+                    status: typeof current.status === 'string' ? current.status : 'invalid',
+                    poolMinor: Number(current.poolMinor ?? 0),
+                    totalUnits: Number(current.totalUnits ?? 0),
+                };
+                return;
+            }
+
+            const [poolSnapshot, engagementPoolSnapshot] = await Promise.all([
+                transaction.get(poolRef),
+                transaction.get(engagementPoolRef),
+            ]);
+            const pool = poolSnapshot.data() || {};
+            const engagementPool = engagementPoolSnapshot.data() || {};
+            const availableMinor = Number(pool.availableMinor ?? 0);
+            const engagementAvailableMinor = Number(pool.engagementAvailableMinor ?? 0);
+            const engagementReservedMinor = Number(pool.engagementReservedMinor ?? 0);
+            const periodAvailableMinor = Number(engagementPool.availableMinor ?? 0);
+            const periodReservedMinor = Number(engagementPool.reservedMinor ?? 0);
+            if (!Number.isSafeInteger(availableMinor) || availableMinor < 0
+                || !Number.isSafeInteger(engagementAvailableMinor) || engagementAvailableMinor < 0
+                || !Number.isSafeInteger(engagementReservedMinor) || engagementReservedMinor < 0
+                || engagementAvailableMinor > availableMinor
+                || !Number.isSafeInteger(periodAvailableMinor) || periodAvailableMinor < 0
+                || !Number.isSafeInteger(periodReservedMinor) || periodReservedMinor < 0
+                || periodAvailableMinor > engagementAvailableMinor
+                || periodAvailableMinor > availableMinor) {
+                throw new Error('invalid_engagement_reward_pool_balance');
+            }
+            if (periodAvailableMinor === 0) {
+                throw new Error('no_cleared_revenue_pool');
+            }
+
+            const now = new Date().toISOString();
+            transaction.set(poolRef, {
+                availableMinor: availableMinor - periodAvailableMinor,
+                engagementAvailableMinor: engagementAvailableMinor - periodAvailableMinor,
+                engagementReservedMinor: engagementReservedMinor + periodAvailableMinor,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.set(engagementPoolRef, {
+                availableMinor: 0,
+                reservedMinor: periodReservedMinor + periodAvailableMinor,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.create(settlementRef, {
+                period: parsed.data.period,
+                status: 'reserved',
+                poolMinor: periodAvailableMinor,
+                totalUnits: 0,
+                createdAt: now,
+                updatedAt: now,
+            });
+            settlement = {
+                status: 'reserved',
+                poolMinor: periodAvailableMinor,
+                totalUnits: 0,
+            };
+        });
+
+        if (!settlement) throw new Error('engagement_settlement_unavailable');
+        if (settlement.status === 'completed' || settlement.status === 'no_activity') {
+            return res.status(200).json({
+                success: true,
+                settlement: {
+                    period: parsed.data.period,
+                    status: settlement.status,
+                    poolMinor: settlement.poolMinor,
+                    totalUnits: settlement.totalUnits,
+                    alreadyProcessed: true,
+                },
+            });
+        }
+        if (settlement.status !== 'reserved' || !Number.isSafeInteger(settlement.poolMinor)
+            || settlement.poolMinor <= 0) {
+            throw new Error('invalid_engagement_settlement_state');
+        }
+        const reservedSettlement = settlement;
+
+        const participants = await getFantasyMonthlyEngagementUnits(periodStart, periodEnd);
+        const allocation = allocateEngagementPool(reservedSettlement.poolMinor, participants);
+        const positiveAllocations = allocation.allocations.filter((entry) => entry.amountMinor > 0);
+        if (allocation.totalUnits === 0 || positiveAllocations.length === 0) {
+            await db.runTransaction(async (transaction) => {
+                const [settlementSnapshot, poolSnapshot, engagementPoolSnapshot] = await Promise.all([
+                    transaction.get(settlementRef),
+                    transaction.get(poolRef),
+                    transaction.get(engagementPoolRef),
+                ]);
+                if (!settlementSnapshot.exists) throw new Error('engagement_settlement_not_found');
+                const current = settlementSnapshot.data() || {};
+                if (current.status !== 'reserved') return;
+                const pool = poolSnapshot.data() || {};
+                const availableMinor = Number(pool.availableMinor ?? 0);
+                const engagementAvailableMinor = Number(pool.engagementAvailableMinor ?? 0);
+                const engagementReservedMinor = Number(pool.engagementReservedMinor ?? 0);
+                const periodAvailableMinor = Number(engagementPoolSnapshot.data()?.availableMinor ?? 0);
+                const periodReservedMinor = Number(engagementPoolSnapshot.data()?.reservedMinor ?? 0);
+                if (!Number.isSafeInteger(availableMinor) || availableMinor < 0
+                    || !Number.isSafeInteger(engagementAvailableMinor) || engagementAvailableMinor < 0
+                    || !Number.isSafeInteger(engagementReservedMinor)
+                    || engagementReservedMinor < reservedSettlement.poolMinor
+                    || !Number.isSafeInteger(periodAvailableMinor) || periodAvailableMinor < 0
+                    || !Number.isSafeInteger(periodReservedMinor)
+                    || periodReservedMinor < reservedSettlement.poolMinor) {
+                    throw new Error('invalid_engagement_reward_pool_balance');
+                }
+                const now = new Date().toISOString();
+                transaction.set(poolRef, {
+                    availableMinor: availableMinor + reservedSettlement.poolMinor,
+                    engagementAvailableMinor: engagementAvailableMinor + reservedSettlement.poolMinor,
+                    engagementReservedMinor: engagementReservedMinor - reservedSettlement.poolMinor,
+                    updatedAt: now,
+                }, { merge: true });
+                transaction.set(engagementPoolRef, {
+                    availableMinor: periodAvailableMinor + reservedSettlement.poolMinor,
+                    reservedMinor: periodReservedMinor - reservedSettlement.poolMinor,
+                    updatedAt: now,
+                }, { merge: true });
+                transaction.set(settlementRef, {
+                    status: 'no_activity',
+                    totalUnits: 0,
+                    updatedAt: now,
+                }, { merge: true });
+            });
+            return res.status(200).json({
+                success: true,
+                settlement: {
+                    period: parsed.data.period,
+                    status: 'no_activity',
+                    poolMinor: reservedSettlement.poolMinor,
+                    totalUnits: 0,
+                    credits: 0,
+                },
+            });
+        }
+
+        for (const entry of positiveAllocations) {
+            const userKey = createHash('sha256').update(entry.userId).digest('hex');
+            const allocationRef = settlementRef.collection('allocations').doc(userKey);
+            const walletRef = db.collection('users').doc(entry.userId)
+                .collection('wallets').doc('primary');
+            const ledgerRef = db.collection('users').doc(entry.userId)
+                .collection('ledger_entries').doc(`engagement_${parsed.data.period}_${userKey.slice(0, 32)}`);
+            await db.runTransaction(async (transaction) => {
+                const [settlementSnapshot, allocationSnapshot, walletSnapshot, ledgerSnapshot] =
+                    await Promise.all([
+                        transaction.get(settlementRef),
+                        transaction.get(allocationRef),
+                        transaction.get(walletRef),
+                        transaction.get(ledgerRef),
+                    ]);
+                if (!settlementSnapshot.exists || settlementSnapshot.data()?.status !== 'reserved') {
+                    throw new Error('engagement_settlement_not_reserved');
+                }
+                if (ledgerSnapshot.exists) {
+                    const prior = ledgerSnapshot.data() || {};
+                    if (prior.amountMinor !== entry.amountMinor
+                        || prior.engagementUnits !== entry.units
+                        || prior.period !== parsed.data.period) {
+                        throw new Error('engagement_allocation_reference_conflict');
+                    }
+                    transaction.set(allocationRef, {
+                        userId: entry.userId,
+                        units: entry.units,
+                        amountMinor: entry.amountMinor,
+                        status: 'credited',
+                        creditedAt: prior.createdAt || new Date().toISOString(),
+                    }, { merge: true });
+                    return;
+                }
+                if (allocationSnapshot.exists && allocationSnapshot.data()?.status === 'credited') {
+                    throw new Error('engagement_allocation_ledger_missing');
+                }
+
+                const now = new Date().toISOString();
+                const wallet = creditFundedCoins(walletSnapshot.data() || {}, entry.amountMinor);
+                transaction.set(walletRef, {
+                    ...wallet,
+                    currency: 'USD',
+                    currencyExponent: 2,
+                    updatedAt: now,
+                }, { merge: true });
+                transaction.create(ledgerRef, {
+                    type: 'ENGAGEMENT_EARNINGS_CREDIT',
+                    referenceId: `engagement_${parsed.data.period}_${userKey}`,
+                    period: parsed.data.period,
+                    engagementUnits: entry.units,
+                    amountMinor: entry.amountMinor,
+                    coinsCredited: entry.amountMinor,
+                    currency: 'USD',
+                    currencyExponent: 2,
+                    createdAt: now,
+                });
+                transaction.set(allocationRef, {
+                    userId: entry.userId,
+                    units: entry.units,
+                    amountMinor: entry.amountMinor,
+                    status: 'credited',
+                    creditedAt: now,
+                }, { merge: true });
+            });
+        }
+
+        await db.runTransaction(async (transaction) => {
+            const [settlementSnapshot, poolSnapshot, engagementPoolSnapshot] = await Promise.all([
+                transaction.get(settlementRef),
+                transaction.get(poolRef),
+                transaction.get(engagementPoolRef),
+            ]);
+            if (!settlementSnapshot.exists) throw new Error('engagement_settlement_not_found');
+            const current = settlementSnapshot.data() || {};
+            if (current.status === 'completed') return;
+            if (current.status !== 'reserved') throw new Error('engagement_settlement_not_reserved');
+            const pool = poolSnapshot.data() || {};
+            const engagementReservedMinor = Number(pool.engagementReservedMinor ?? 0);
+            const periodReservedMinor = Number(engagementPoolSnapshot.data()?.reservedMinor ?? 0);
+            if (!Number.isSafeInteger(engagementReservedMinor)
+                || engagementReservedMinor < reservedSettlement.poolMinor
+                || !Number.isSafeInteger(periodReservedMinor)
+                || periodReservedMinor < reservedSettlement.poolMinor) {
+                throw new Error('invalid_engagement_reward_pool_balance');
+            }
+            const now = new Date().toISOString();
+            transaction.set(poolRef, {
+                engagementReservedMinor: engagementReservedMinor - reservedSettlement.poolMinor,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.set(engagementPoolRef, {
+                reservedMinor: periodReservedMinor - reservedSettlement.poolMinor,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.set(settlementRef, {
+                status: 'completed',
+                totalUnits: allocation.totalUnits,
+                recipientCount: positiveAllocations.length,
+                completedAt: now,
+                updatedAt: now,
+            }, { merge: true });
+        });
+
+        return res.status(200).json({
+            success: true,
+            settlement: {
+                period: parsed.data.period,
+                status: 'completed',
+                poolMinor: reservedSettlement.poolMinor,
+                totalUnits: allocation.totalUnits,
+                recipientCount: positiveAllocations.length,
+                coinsCredited: reservedSettlement.poolMinor,
+                alreadyProcessed: false,
+            },
+        });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        if (message === 'no_cleared_revenue_pool') {
+            return res.status(409).json({ success: false, error: 'no_cleared_revenue_pool' });
+        }
+        if (message === 'engagement_allocation_reference_conflict') {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error('/api/rewards/allocate-engagement-period error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to allocate monthly engagement earnings');
     }
 });
 

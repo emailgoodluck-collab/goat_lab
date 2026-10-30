@@ -135,6 +135,9 @@ export function createFirestormCore() {
         walletConversionError: '',
         walletConversionMessage: '',
         walletConverting: false,
+        walletLedgerEntries: [],
+        engagementActivity: null,
+        engagementError: '',
         withdrawalRequests: [],
         withdrawalError: '',
         withdrawalMessage: '',
@@ -192,6 +195,9 @@ export function createFirestormCore() {
         state.currentUserId = null;
         state.accountIdentity = null;
         state.wallet = normalizeWallet(DEFAULT_WALLET);
+        state.walletLedgerEntries = [];
+        state.engagementActivity = null;
+        state.engagementError = '';
         state.walletExists = false;
         state.walletError = '';
         state.withdrawalRequests = [];
@@ -219,7 +225,10 @@ export function createFirestormCore() {
                 state.arcade = normalizeArcade(loadJson(LS_KEYS.arcade, DEFAULT_ARCADE));
             }
             emit();
-            await loadAuthenticatedWallet(state, isCurrentRefresh);
+            await Promise.all([
+                loadAuthenticatedWallet(state, isCurrentRefresh),
+                loadAuthenticatedEngagement(state, isCurrentRefresh),
+            ]);
             if (!isCurrentRefresh()) return;
             if (user) await loadAuthenticatedWithdrawals(state, isCurrentRefresh);
             if (!isCurrentRefresh()) return;
@@ -295,11 +304,64 @@ export function createFirestormCore() {
             const payload = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(payload.error || `leaderboard_${response.status}`);
             state.communityLeaderboard = Array.isArray(payload.rankings) ? payload.rankings : [];
+            state.leaderboardGameweek = Number(payload.gameweek) || null;
             state.leaderboardGameweekName = String(payload.gameweekName || '');
+            const selectedManager = state.communityLeaderboard.some(
+                (manager) => String(manager.userId) === String(state.communityUserId),
+            )
+                ? state.communityUserId
+                : state.communityLeaderboard[0]?.userId || null;
+            if (selectedManager) {
+                state.communityUserId = selectedManager;
+                await loadManagerLineup(selectedManager, state.leaderboardGameweek);
+            } else {
+                state.managerLineup = null;
+                state.managerLineupUserId = null;
+                state.managerLineupGameweek = state.leaderboardGameweek;
+            }
         } catch (error) {
             state.leaderboardError = error instanceof Error ? error.message : String(error);
         }
         emit();
+    }
+
+    async function loadManagerLineup(userId, gameweek) {
+        const managerId = String(userId || '');
+        const selectedGameweek = Number(gameweek);
+        const generation = ++managerLineupGeneration;
+        if (!managerId || !Number.isSafeInteger(selectedGameweek) || selectedGameweek < 1) {
+            state.managerLineup = null;
+            state.managerLineupUserId = null;
+            state.managerLineupGameweek = null;
+            state.managerLineupLoading = false;
+            state.managerLineupError = '';
+            emit();
+            return;
+        }
+
+        state.managerLineup = null;
+        state.managerLineupUserId = managerId;
+        state.managerLineupGameweek = selectedGameweek;
+        state.managerLineupLoading = true;
+        state.managerLineupError = '';
+        emit();
+        try {
+            const response = await authenticatedRequest(
+                `/fantasy/managers/${encodeURIComponent(managerId)}/gameweeks/${selectedGameweek}/lineup`,
+            );
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `manager_lineup_${response.status}`);
+            if (generation !== managerLineupGeneration) return;
+            state.managerLineup = payload;
+        } catch (error) {
+            if (generation !== managerLineupGeneration) return;
+            state.managerLineupError = error instanceof Error ? error.message : String(error);
+        } finally {
+            if (generation === managerLineupGeneration) {
+                state.managerLineupLoading = false;
+                emit();
+            }
+        }
     }
 
     async function loadArchivedManagerScores(gameweek) {
@@ -332,6 +394,12 @@ export function createFirestormCore() {
                 || state.archiveGameweeks[0]
                 || null;
             state.archiveSelectedGameweek = selected?.gameweek ?? null;
+            if (state.managerLineupGameweek !== state.archiveSelectedGameweek) {
+                state.managerLineup = null;
+                state.managerLineupUserId = null;
+                state.managerLineupGameweek = state.archiveSelectedGameweek;
+                state.managerLineupError = '';
+            }
             if (selected) {
                 const [scoresResponse] = await Promise.all([
                     authenticatedRequest(`/fantasy/history/${selected.gameweek}/scores`),
@@ -357,6 +425,10 @@ export function createFirestormCore() {
         const selected = state.archiveGameweeks.find((item) => item.gameweek === Number(gameweek));
         if (!selected || state.archiveLoading) return;
         state.archiveSelectedGameweek = selected.gameweek;
+        state.managerLineup = null;
+        state.managerLineupUserId = null;
+        state.managerLineupGameweek = selected.gameweek;
+        state.managerLineupError = '';
         state.archiveScores = [];
         state.archiveManagers = [];
         state.archiveManagerError = '';
@@ -496,7 +568,6 @@ export function createFirestormCore() {
             draftedAt: player.draftedAt ?? null,
             status: player.status ?? 'available',
         };
-
         const user = await getFantasyUser();
         if (user) {
             try {
@@ -505,8 +576,8 @@ export function createFirestormCore() {
                     method: 'POST',
                     body: JSON.stringify({ playerId }),
                 });
+                const payload = await response.json().catch(() => ({}));
                 if (!response.ok) {
-                    const payload = await response.json().catch(() => ({}));
                     appendSystem(`Draft action failed: ${payload.error || `server_${response.status}`}.`);
                     emit();
                     return;
@@ -670,8 +741,8 @@ export function createFirestormCore() {
             if (!window.confirm(`Clear all ${selected.length} players from your saved squad? This cannot be undone.`)) return;
             try {
                 const response = await authenticatedRequest('/fantasy/squad/clear', { method: 'POST' });
+                const payload = await response.json().catch(() => ({}));
                 if (!response.ok) {
-                    const payload = await response.json().catch(() => ({}));
                     appendSystem(`Squad clear failed: ${payload.error || `server_${response.status}`}.`);
                     emit();
                     return;
@@ -1090,6 +1161,7 @@ export function createFirestormCore() {
             if (!response.ok) throw new Error(payload.error || `forum_post_${response.status}`);
             if (!payload.post?.id) throw new Error('forum_post_response_invalid');
             state.chat = [...state.chat.filter((entry) => entry.id !== payload.post.id), payload.post];
+            void loadAuthenticatedEngagement(state);
         } catch (error) {
             state.forumError = error instanceof Error ? error.message : String(error);
             emit();
@@ -1119,6 +1191,7 @@ export function createFirestormCore() {
                 ? { ...post, replyCount: (Number(post.replyCount) || 0) + 1 }
                 : post);
             state.forumExpandedPostIds.add(postId);
+            void loadAuthenticatedEngagement(state);
         } catch (error) {
             state.forumError = error instanceof Error ? error.message : String(error);
             emit();
@@ -1173,6 +1246,7 @@ export function createFirestormCore() {
             const payload = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(payload.error || `challenge_${response.status}`);
             state.communityUserId = opponentId;
+            void loadAuthenticatedEngagement(state);
             await refreshChallenges();
         } catch (error) {
             state.challengeError = error instanceof Error ? error.message : String(error);
@@ -1189,6 +1263,7 @@ export function createFirestormCore() {
             });
             const payload = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(payload.error || `challenge_response_${response.status}`);
+            void loadAuthenticatedEngagement(state);
             await refreshChallenges();
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -1304,7 +1379,7 @@ export function createFirestormCore() {
     async function convertFundedCoins() {
         if (!state.authenticated || state.walletConverting) return false;
         const coinsToConvert = Number(state.wallet.fundedCoins ?? 0);
-        const minimum = Number(state.wallet.conversionPreview?.minimumWithdrawalCredits ?? 1000);
+        const minimum = Number(state.wallet.conversionPreview?.minimumWithdrawalCredits ?? 300);
         if (!Number.isSafeInteger(coinsToConvert) || coinsToConvert < minimum) {
             state.walletConversionError = `At least ${minimum} funded credits are required to convert.`;
             state.walletConversionMessage = '';
@@ -1334,6 +1409,9 @@ export function createFirestormCore() {
                 ? walletPayload.identity
                 : null;
             state.wallet = normalizeWallet(walletPayload.wallet || DEFAULT_WALLET);
+            state.walletLedgerEntries = Array.isArray(walletPayload.ledgerEntries)
+                ? walletPayload.ledgerEntries
+                : [];
             state.walletConversionMessage = `${payload.conversion.amountMinor} cents were converted to available earnings.`;
             return true;
         } catch (error) {
@@ -1353,8 +1431,11 @@ export function createFirestormCore() {
             emit();
             return false;
         }
-        if (amountMinor > Number(state.wallet.availableEarningsMinor || 0)) {
-            state.withdrawalError = 'The requested amount exceeds available earnings.';
+        const withdrawalCapacityMinor = Number.isSafeInteger(Number(state.wallet.withdrawalCapacityMinor))
+            ? Number(state.wallet.withdrawalCapacityMinor)
+            : Number(state.wallet.availableEarningsMinor || 0);
+        if (amountMinor > withdrawalCapacityMinor) {
+            state.withdrawalError = 'The requested amount exceeds available earnings and coin balance.';
             state.withdrawalMessage = '';
             emit();
             return false;
@@ -1933,6 +2014,7 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
 
     if (!isCurrentRefresh()) return;
     state.wallet = normalizeWallet(DEFAULT_WALLET);
+    state.walletLedgerEntries = [];
     state.walletExists = false;
     state.accountIdentity = null;
     state.walletError = '';
@@ -1946,11 +2028,47 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
             ? payload.identity
             : null;
         state.wallet = normalizeWallet(payload.wallet || DEFAULT_WALLET);
+        state.walletLedgerEntries = Array.isArray(payload.ledgerEntries)
+            ? payload.ledgerEntries
+            : [];
     } catch (error) {
         if (isCurrentRefresh()) {
             state.walletError = error instanceof Error ? error.message : String(error);
         }
     }
+}
+
+async function loadAuthenticatedEngagement(state, isCurrentRefresh = () => true) {
+    const user = await getFantasyUser();
+    if (!user) {
+        if (isCurrentRefresh()) {
+            state.engagementActivity = null;
+            state.engagementError = '';
+        }
+        return;
+    }
+
+    try {
+        const response = await authenticatedRequest('/fantasy/me/engagement');
+        const payload = await response.json().catch(() => ({}));
+        if (!isCurrentRefresh()) return;
+        if (!response.ok) throw new Error(payload.error || `engagement_${response.status}`);
+        const activity = payload.activity;
+        if (!activity
+            || !Number.isSafeInteger(activity.totalEvents)
+            || activity.totalEvents < 0
+            || !Number.isSafeInteger(activity.eventsThisMonth)
+            || activity.eventsThisMonth < 0) {
+            throw new Error('engagement_response_invalid');
+        }
+        state.engagementActivity = activity;
+        state.engagementError = '';
+    } catch (error) {
+        if (isCurrentRefresh()) {
+            state.engagementError = error instanceof Error ? error.message : String(error);
+        }
+    }
+    if (isCurrentRefresh()) emit();
 }
 
 async function loadAuthenticatedWithdrawals(state, isCurrentRefresh = () => true) {
