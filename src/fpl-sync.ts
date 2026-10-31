@@ -29,6 +29,11 @@ export interface NextGameweekDeadline {
     deadlineTime: string;
 }
 
+export interface FinishedGameweek {
+    gameweek: number;
+    deadlineTime: string;
+}
+
 export interface FantasyPlayerNews {
     title: string;
     url: string;
@@ -88,6 +93,40 @@ export async function getNextGameweekDeadline(): Promise<NextGameweekDeadline> {
     });
     if (!response.ok) throw new Error(`FPL API returned HTTP ${response.status}.`);
     return parseNextGameweekDeadline(await response.json());
+}
+
+export function parseFinishedGameweeks(value: unknown): FinishedGameweek[] {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("FPL bootstrap response is missing events.");
+    }
+
+    const events = (value as { events?: unknown }).events;
+    if (!Array.isArray(events)) throw new Error("FPL bootstrap response is missing events.");
+
+    return events.flatMap((entry): FinishedGameweek[] => {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return [];
+        const event = entry as Record<string, unknown>;
+        if (event.finished !== true) return [];
+        if (!Number.isSafeInteger(event.id) || (event.id as number) < 1) {
+            throw new Error("FPL finished gameweek has an invalid identifier.");
+        }
+        if (typeof event.deadline_time !== "string" || !Number.isFinite(Date.parse(event.deadline_time))) {
+            throw new Error("FPL finished gameweek has an invalid deadline.");
+        }
+        return [{
+            gameweek: event.id as number,
+            deadlineTime: new Date(event.deadline_time).toISOString(),
+        }];
+    }).sort((left, right) => left.gameweek - right.gameweek);
+}
+
+export async function getFinishedGameweeks(): Promise<FinishedGameweek[]> {
+    const response = await fetch("https://fantasy.premierleague.com/api/bootstrap-static/", {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`FPL API returned HTTP ${response.status}.`);
+    return parseFinishedGameweeks(await response.json());
 }
 
 export function parseFantasyPlayerNews(value: unknown): FantasyPlayerNews[] {

@@ -1235,7 +1235,7 @@ export async function getFantasyEngagementSummary(userId: string): Promise<Fanta
     return { totalEvents, eventsThisMonth, byType };
 }
 
-export async function getFantasyMonthlyEngagementUnits(
+export async function getFantasyEngagementUnits(
     periodStart: Date,
     periodEnd: Date,
 ): Promise<FantasyEngagementAllocationInput[]> {

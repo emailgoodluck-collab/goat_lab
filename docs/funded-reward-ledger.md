@@ -11,10 +11,15 @@
 - When a withdrawal consumes coins, the Firestore transaction debits those coins, reserves the equivalent USD ledger amount, and creates a `COIN_WITHDRAWAL_RESERVATION` entry. Rejection releases the reserved USD value; it does not recreate the already-converted coins.
 - Draft/release/clear reward minting has been removed. Operator allocation from a shared pool remains a separate implementation path and is not the intended app-wide engagement revenue calculation. Do not treat it as the owner's earnings policy.
 - The API records authenticated forum posts, replies, and challenge actions as engagement measurements. These counters do not create earnings by themselves. For the initial allocation rule, one qualifying unit is one unique, successfully saved forum post or reply; challenge actions and all player/squad/roster operations are excluded.
-- Engagement allocation rule: for a closed UTC month, allocate the actual funded pool in proportion to each user's qualifying server-verified engagement units. Calculate each share in integer USD minor units; distribute leftover cents by largest fractional remainder, breaking ties by user ID. One allocated cent becomes one coin, consistent with the existing 100-coins-per-dollar conversion. A zero-activity pool remains unallocated. This is not a fixed coin award per action and has no daily cap.
+- Engagement allocation rule: for a closed UTC month or gameweek, allocate the actual funded pool in proportion to each user's qualifying server-verified engagement units. Calculate each share in integer USD minor units; distribute leftover cents by largest fractional remainder, breaking ties by user ID. One allocated cent becomes one coin, consistent with the existing 100-coins-per-dollar conversion. A zero-activity pool remains unallocated. This is not a fixed coin award per action and has no daily cap.
 - Example: if the actual funded pool is $100 and two users have 250 and 750 qualifying units, their shares are $25 and $75, or 2,500 and 7,500 coins. The pool amount is a hypothetical illustration, not a claim about actual revenue or balances.
-- `src/engagement-allocation.ts` implements deterministic arithmetic. `POST /api/rewards/allocate-engagement-period` applies it to the period's cleared-net-revenue pool and credits each wallet and ledger idempotently; partial runs can be retried. Treasury-reserve funding is not eligible for this engagement pool. The route is an operator-triggered monthly close, not a scheduled job.
-- The current verified event feed is community-only. One unit is one successfully saved post or reply; it is a deliberately narrow first implementation, not a claim that every app surface is measured. A period with no eligible actions returns its revenue to the same period pool without minting coins. The route must only be invoked after that period's cleared-net-revenue reconciliation is complete.
+- `src/engagement-allocation.ts` implements deterministic arithmetic. `POST /api/rewards/allocate-engagement-period` applies it to a period's cleared-net-revenue pool and credits each wallet and ledger idempotently; partial runs can be retried. Treasury-reserve funding is not eligible for this engagement pool.
+- Period IDs can be closed UTC months (`2026-09`) or official gameweeks (`gw-2026-27-9`, using `FANTASY_SEASON_KEY`). For a gameweek, the first API/worker observation of the official FPL `finished` flag records a durable window from that gameweek's official deadline to the observation time.
+- The Render Express process starts `src/engagement-settlement-worker.ts` and polls every 15 minutes. It records finished-gameweek windows and automatically allocates only gameweek pools already funded with cleared net revenue. Revenue reconciliation/funding remains a separate required step; the worker does not invent or source revenue.
+- This worker runs in the existing Render web service. That service is configured on the Free plan and can sleep when idle, so the in-process timer is best-effort, not a guaranteed always-on scheduler. Strict settlement-time execution requires an always-on worker or external scheduler.
+- The Arena Prime page has no prediction submission API. The current qualifying events remain successfully saved forum posts and replies; static prediction cards, page views, challenges, and roster actions are not counted as prediction submissions.
+- Forum engagement events are stored in PostgreSQL. Wallet coins and immutable earning ledger entries are stored in Firestore (`users/{uid}/wallets/primary` and `users/{uid}/ledger_entries`), not in PostgreSQL `Users.balance`.
+- A period with no eligible actions returns its revenue to the same period pool without minting coins. Settlement must only use cleared-net-revenue reconciled for that period.
 
 ## API
 
@@ -34,9 +39,9 @@ Set `REWARD_RECONCILIATION_TOKEN` only in the API service's secret environment. 
 }
 ```
 
-Amounts are cents: `10000` is USD 100.00. `engagementPeriod` is the closed UTC month whose cleared first-party revenue this receipt represents. Cleared-net-revenue funding requires this field and adds the amount to that month's engagement pool; treasury reserve funding is kept out of the engagement pool. Use a stable `referenceId`; repeating the exact request is idempotent, while reusing it with different values is rejected.
+Amounts are cents: `10000` is USD 100.00. `engagementPeriod` identifies the closed UTC month or finished official gameweek whose cleared first-party revenue this receipt represents. Cleared-net-revenue funding requires this field and adds the amount to that period's engagement pool; treasury reserve funding is kept out of the engagement pool. Use a stable `referenceId`; repeating the exact request is idempotent, while reusing it with different values is rejected.
 
-### Close a funded engagement month
+### Close a funded engagement period
 
 `POST /api/rewards/allocate-engagement-period` with `X-Reward-Reconciliation-Token`:
 
@@ -44,7 +49,7 @@ Amounts are cents: `10000` is USD 100.00. `engagementPeriod` is the closed UTC m
 { "period": "2026-09" }
 ```
 
-Only a closed UTC month is accepted. The settlement reserves that period's actual cleared-net-revenue pool, computes shares from saved posts and replies, and writes each coin credit and earnings-ledger entry in one Firestore transaction. A stable period ID and deterministic per-user ledger IDs make retries safe. The operator should run this after all closed-month revenue has been reconciled.
+For a gameweek, use a period ID such as `{ "period": "gw-2026-27-9" }`. Monthly closes remain manually callable for compatibility. Settlement reserves that period's actual cleared-net-revenue pool, computes shares from saved posts and replies, and writes each coin credit and earnings-ledger entry in one Firestore transaction. A stable period ID and deterministic per-user ledger IDs make retries safe. The worker automatically processes funded gameweek periods after the official FPL event is finished.
 
 ### Allocate a funded reward
 

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseFantasyPlayerNews, parseNextGameweekDeadline } from "../dist/fpl-sync.js";
+import {
+  parseFantasyPlayerNews,
+  parseFinishedGameweeks,
+  parseNextGameweekDeadline,
+} from "../dist/fpl-sync.js";
 
 test("uses the official next gameweek and normalizes its deadline to UTC", () => {
   assert.deepEqual(
@@ -23,6 +27,30 @@ test("rejects bootstrap payloads that do not provide a valid next deadline", () 
   assert.throws(
     () => parseNextGameweekDeadline({ events: [{ id: 8, is_next: true, deadline_time: "soon" }] }),
     /invalid deadline/,
+  );
+});
+
+test("returns only valid official finished gameweeks in ascending order", () => {
+  assert.deepEqual(
+    parseFinishedGameweeks({
+      events: [
+        { id: 9, finished: true, deadline_time: "2026-10-30T10:00:00Z" },
+        { id: 8, finished: true, deadline_time: "2026-10-23T10:00:00Z" },
+        { id: 10, finished: false, deadline_time: "2026-11-06T10:00:00Z" },
+      ],
+    }),
+    [
+      { gameweek: 8, deadlineTime: "2026-10-23T10:00:00.000Z" },
+      { gameweek: 9, deadlineTime: "2026-10-30T10:00:00.000Z" },
+    ],
+  );
+});
+
+test("rejects malformed official finished gameweeks", () => {
+  assert.throws(() => parseFinishedGameweeks({ events: {} }), /missing events/);
+  assert.throws(
+    () => parseFinishedGameweeks({ events: [{ id: 0, finished: true, deadline_time: "2026-10-23T10:00:00Z" }] }),
+    /invalid identifier/,
   );
 });
 

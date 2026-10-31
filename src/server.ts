@@ -21,7 +21,12 @@ import {
     resolveChallengeScore,
     type ChallengeLineupPick,
 } from "./fantasy-scoring.js";
-import { getFantasyPlayerNews, getNextGameweekDeadline, syncPlayersToSql } from "./fpl-sync.js";
+import {
+    getFantasyPlayerNews,
+    getFinishedGameweeks,
+    getNextGameweekDeadline,
+    syncPlayersToSql,
+} from "./fpl-sync.js";
 import {
     AUTHORITATIVE_CONVERSION_POLICY,
     convertGameCreditsToUsdMinor,
@@ -29,6 +34,7 @@ import {
 } from "./conversion-policy.js";
 import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
 import { allocateEngagementPool } from "./engagement-allocation.js";
+import { startEngagementSettlementWorker } from "./engagement-settlement-worker.js";
 import { createWithdrawalRoutes, startWithdrawalQueueReconciler } from "./withdrawal-routes.js";
 import {
     clearFantasySquad,
@@ -44,7 +50,7 @@ import {
     getArchivedManagerGameweekScores,
     getFantasyChallenge,
     getFantasyEngagementSummary,
-    getFantasyMonthlyEngagementUnits,
+    getFantasyEngagementUnits,
     getFantasyManagerGameweekPick,
     getFantasySquad,
     getFantasyUserProgress,
@@ -179,7 +185,9 @@ const rewardFundingSchema = z.object({
     amountMinor: z.number().int().positive().max(1_000_000_000),
     sourceType: z.enum(["cleared_net_revenue", "treasury_reserve"]),
     sourceReference: z.string().trim().min(4).max(256),
-    engagementPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+    engagementPeriod: z.string()
+        .regex(/^(?:\d{4}-(?:0[1-9]|1[0-2])|gw-[A-Za-z0-9-]{1,32}-[1-9]\d{0,2})$/)
+        .optional(),
 }).superRefine((funding, context) => {
     if (funding.sourceType === "cleared_net_revenue" && !funding.engagementPeriod) {
         context.addIssue({
@@ -196,8 +204,77 @@ const rewardAllocationSchema = z.object({
     allocationBasis: z.string().trim().min(1).max(128),
 });
 const engagementPeriodSchema = z.object({
-    period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+    period: z.string().regex(/^(?:\d{4}-(?:0[1-9]|1[0-2])|gw-[A-Za-z0-9-]{1,32}-[1-9]\d{0,2})$/),
 });
+
+async function getEngagementPeriodWindow(
+    period: string,
+    db: ReturnType<typeof getFirestoreDb>,
+): Promise<{ start: Date; end: Date } | null> {
+    const monthMatch = period.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+    if (monthMatch) {
+        const year = Number(monthMatch[1]);
+        const monthIndex = Number(monthMatch[2]) - 1;
+        const start = new Date(Date.UTC(year, monthIndex, 1));
+        const end = new Date(Date.UTC(year, monthIndex + 1, 1));
+        const currentMonthStart = new Date();
+        currentMonthStart.setUTCDate(1);
+        currentMonthStart.setUTCHours(0, 0, 0, 0);
+        return end <= currentMonthStart ? { start, end } : null;
+    }
+
+    const gameweekMatch = period.match(/^gw-(.+)-([1-9]\d{0,2})$/);
+    if (!gameweekMatch) return null;
+    const expectedSeason = (process.env.FANTASY_SEASON_KEY || "2026/27").replaceAll("/", "-");
+    const gameweek = Number(gameweekMatch[2]);
+    if (gameweekMatch[1] !== expectedSeason) return null;
+    const finished = await getFinishedGameweeks();
+    const event = finished.find((entry) => entry.gameweek === gameweek);
+    if (!event) return null;
+
+    const windowRef = db.collection("engagement_period_windows").doc(period);
+    const existing = await windowRef.get();
+    const existingData = existing.data();
+    if (existing.exists) {
+        const start = new Date(String(existingData?.startsAt ?? ""));
+        const end = new Date(String(existingData?.endsAt ?? ""));
+        if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
+            throw new Error("invalid_engagement_period_window");
+        }
+        return { start, end };
+    }
+
+    const start = new Date(event.deadlineTime);
+    const closeObservedAt = new Date();
+    if (!Number.isFinite(start.getTime()) || closeObservedAt <= start) {
+        throw new Error("invalid_engagement_period_window");
+    }
+    let resolved: { start: Date; end: Date } | null = null;
+    await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(windowRef);
+        if (snapshot.exists) {
+            const data = snapshot.data() || {};
+            const savedStart = new Date(String(data.startsAt ?? ""));
+            const savedEnd = new Date(String(data.endsAt ?? ""));
+            if (!Number.isFinite(savedStart.getTime()) || !Number.isFinite(savedEnd.getTime())
+                || savedEnd <= savedStart) {
+                throw new Error("invalid_engagement_period_window");
+            }
+            resolved = { start: savedStart, end: savedEnd };
+            return;
+        }
+        transaction.create(windowRef, {
+            period,
+            gameweek,
+            startsAt: start.toISOString(),
+            endsAt: closeObservedAt.toISOString(),
+            closureSource: "official_fpl_finished_event",
+            createdAt: closeObservedAt.toISOString(),
+        });
+        resolved = { start, end: closeObservedAt };
+    });
+    return resolved;
+}
 const progressArcadeAnswerSchema = z.object({
     choiceId: z.string().min(1).max(64),
     correct: z.boolean(),
@@ -1090,19 +1167,15 @@ app.post('/api/rewards/fund', async (req: Request, res: Response) => {
     if (!parsed.success) {
         return res.status(400).json({ success: false, error: 'invalid_reward_funding' });
     }
-    if (parsed.data.engagementPeriod) {
-        const [yearText, monthText] = parsed.data.engagementPeriod.split('-');
-        const periodEnd = new Date(Date.UTC(Number(yearText), Number(monthText), 1));
-        const currentMonthStart = new Date();
-        currentMonthStart.setUTCDate(1);
-        currentMonthStart.setUTCHours(0, 0, 0, 0);
-        if (periodEnd > currentMonthStart) {
-            return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
-        }
-    }
 
     try {
         const db = getFirestoreDb();
+        if (parsed.data.engagementPeriod) {
+            const periodWindow = await getEngagementPeriodWindow(parsed.data.engagementPeriod, db);
+            if (!periodWindow) {
+                return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
+            }
+        }
         const poolRef = db.collection('reward_pools').doc('primary');
         const engagementPoolRef = parsed.data.engagementPeriod
             ? db.collection('engagement_reward_pools').doc(parsed.data.engagementPeriod)
@@ -1329,20 +1402,13 @@ app.post('/api/rewards/allocate-engagement-period', async (req: Request, res: Re
         return res.status(400).json({ success: false, error: 'invalid_engagement_period' });
     }
 
-    const [yearText, monthText] = parsed.data.period.split('-');
-    const year = Number(yearText);
-    const monthIndex = Number(monthText) - 1;
-    const periodStart = new Date(Date.UTC(year, monthIndex, 1));
-    const periodEnd = new Date(Date.UTC(year, monthIndex + 1, 1));
-    const currentMonthStart = new Date();
-    currentMonthStart.setUTCDate(1);
-    currentMonthStart.setUTCHours(0, 0, 0, 0);
-    if (periodEnd > currentMonthStart) {
-        return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
-    }
-
     try {
         const db = getFirestoreDb();
+        const periodWindow = await getEngagementPeriodWindow(parsed.data.period, db);
+        if (!periodWindow) {
+            return res.status(400).json({ success: false, error: 'engagement_period_not_closed' });
+        }
+        const { start: periodStart, end: periodEnd } = periodWindow;
         const poolRef = db.collection('reward_pools').doc('primary');
         const settlementRef = db.collection('engagement_reward_settlements').doc(parsed.data.period);
         const engagementPoolRef = db.collection('engagement_reward_pools').doc(parsed.data.period);
@@ -1435,7 +1501,7 @@ app.post('/api/rewards/allocate-engagement-period', async (req: Request, res: Re
         }
         const reservedSettlement = settlement;
 
-        const participants = await getFantasyMonthlyEngagementUnits(periodStart, periodEnd);
+        const participants = await getFantasyEngagementUnits(periodStart, periodEnd);
         const allocation = allocateEngagementPool(reservedSettlement.poolMinor, participants);
         const positiveAllocations = allocation.allocations.filter((entry) => entry.amountMinor > 0);
         if (allocation.totalUnits === 0 || positiveAllocations.length === 0) {
@@ -2483,6 +2549,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     app.listen(port, () => {
         console.log(`Express server listening on http://localhost:${port}`);
         startWithdrawalQueueReconciler();
+        startEngagementSettlementWorker(port);
         try {
             const routes: string[] = [];
             app._router.stack.forEach((layer: any) => {
