@@ -27,6 +27,7 @@ import {
     getNextGameweekDeadline,
     syncPlayersToSql,
 } from "./fpl-sync.js";
+import { getArenaLiveScores } from "./live-scores.js";
 import {
     AUTHORITATIVE_CONVERSION_POLICY,
     convertGameCreditsToUsdMinor,
@@ -371,6 +372,30 @@ app.get("/forum", (_req: Request, res: Response) => {
 
 app.get("/predictions", (_req: Request, res: Response) => {
     res.sendFile(path.join(rootDir, "predictions.html"));
+});
+
+app.get("/api/arena/live-scores", async (req: Request, res: Response) => {
+    const rawGameweek = req.query.gameweek;
+    if (rawGameweek !== undefined
+        && (typeof rawGameweek !== "string" || !/^[1-9]\d{0,2}$/.test(rawGameweek))) {
+        return res.status(400).json({ success: false, error: "invalid_gameweek" });
+    }
+    const gameweek = rawGameweek === undefined ? undefined : Number(rawGameweek);
+    if (gameweek !== undefined && gameweek > 100) {
+        return res.status(400).json({ success: false, error: "invalid_gameweek" });
+    }
+
+    try {
+        const scores = await getArenaLiveScores(gameweek);
+        res.setHeader("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
+        return res.status(200).json({ success: true, scores });
+    } catch (error) {
+        if (error instanceof Error && error.message === "invalid_gameweek") {
+            return res.status(400).json({ success: false, error: error.message });
+        }
+        console.error("/api/arena/live-scores GET error:", error);
+        return res.status(503).json({ success: false, error: "live_scores_unavailable" });
+    }
 });
 
 app.get("/terms", (_req: Request, res: Response) => {

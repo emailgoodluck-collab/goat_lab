@@ -31,6 +31,57 @@ body {
     line-height: 1.55;
 }
 
+.arena-live-fixtures {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 14px;
+    margin: 20px 0 0;
+}
+
+.arena-fixture {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px 14px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface);
+}
+
+.arena-fixture__status {
+    grid-column: 1 / -1;
+    color: var(--pitch);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.arena-fixture__teams {
+    align-self: center;
+    margin: 0;
+    font-size: 1rem;
+}
+
+.arena-fixture__score {
+    align-self: center;
+    color: var(--forest);
+    font-size: 1.4rem;
+    white-space: nowrap;
+}
+
+.arena-fixture__kickoff,
+.arena-live-source,
+.arena-live-empty {
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: 0.78rem;
+}
+
+.arena-live-source {
+    margin: 4px 0 0;
+}
+
 body::before,
 body::after {
     display: none;

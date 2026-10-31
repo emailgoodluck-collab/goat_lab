@@ -9,6 +9,8 @@ test("serves the Floodlights design system across the Goal Diggers platform", ()
   const rootFantasyPage = read("firestorm-odp.html");
   const homePage = read("public/index.html");
   const arenaPage = read("public/predictions.html");
+  const arenaLive = read("public/arena-live.js");
+  const liveScores = read("src/live-scores.ts");
   const app = read("public/firestorm/app.js");
   const auth = read("public/firestorm/auth.js");
   const fantasyTheme = read("public/firestorm/floodlights-framework.css");
@@ -38,6 +40,9 @@ test("serves the Floodlights design system across the Goal Diggers platform", ()
   assert.match(homePage, /\/floodlights-portal\.css/);
   assert.doesNotMatch(homePage, /landing-extension\.css/);
   assert.match(arenaPage, /\/floodlights-arena\.css/);
+  assert.match(arenaPage, /\/arena-live\.js/);
+  assert.match(arenaLive, /\/arena\/live-scores/);
+  assert.match(liveScores, /Official Fantasy Premier League fixture feed/);
   assert.match(app, /class="app-primary-nav"/);
   assert.match(app, /class="topbar-metric-mask__cover" aria-hidden="true"/);
   assert.match(app, /class="topbar-metric-mask"[^]*class="topbar-metric"[^]*aria-label="Open my squad"/);
