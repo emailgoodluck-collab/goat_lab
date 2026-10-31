@@ -90,7 +90,6 @@ async function getGameweekEditContext() {
 }
 
 app.use(express.json());
-app.use("/api/withdrawals", createWithdrawalRoutes());
 if (!runningInCloudFunction) {
     app.use(express.static(path.join(rootDir, "public")));
 }
@@ -117,6 +116,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     }
     next();
 });
+
+app.use("/api/withdrawals", createWithdrawalRoutes());
 
 function hasConstructorAccess(req: Request) {
     const token = process.env.CONSTRUCTOR_ADMIN_TOKEN?.trim();

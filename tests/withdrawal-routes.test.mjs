@@ -50,6 +50,9 @@ test("withdrawal and review routes require Firebase authentication", async () =>
     });
     assert.equal(reviewResponse.status, 401);
     assert.deepEqual(await reviewResponse.json(), { success: false, error: "auth_required" });
+    const queueResponse = await fetch(`${baseUrl}/admin/queue`);
+    assert.equal(queueResponse.status, 401);
+    assert.deepEqual(await queueResponse.json(), { success: false, error: "auth_required" });
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());

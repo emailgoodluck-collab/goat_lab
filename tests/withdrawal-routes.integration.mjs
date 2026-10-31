@@ -174,6 +174,18 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
         assert.equal(firstRequest.body.request.dispatchStatus, "pending_approval");
         assert.equal(firstRequest.body.request.walletAddress, payoutAddress);
 
+        const nonAdminQueue = await requestJson(baseUrl, "/admin/queue", {
+            token: regularReviewer.token,
+        });
+        assert.equal(nonAdminQueue.response.status, 403);
+        assert.equal(nonAdminQueue.body.error, "admin_role_required");
+
+        const adminQueue = await requestJson(baseUrl, "/admin/queue", {
+            token: adminReviewer.token,
+        });
+        assert.equal(adminQueue.response.status, 200, JSON.stringify(adminQueue.body));
+        assert.equal(adminQueue.body.requests.some((request) => request.requestId === requestId), true);
+
         const walletRef = db.collection("users").doc(user.uid).collection("wallets").doc("primary");
         let walletSnapshot = await walletRef.get();
         assert.equal(walletSnapshot.data().availableEarningsMinor, 700);

@@ -456,6 +456,41 @@ export function createWithdrawalRoutes(): Router {
         }
     });
 
+    router.get("/admin/queue", async (req, res) => {
+        const reviewerId = await requireAuthenticatedUser(req, res);
+        if (!reviewerId) return;
+        res.setHeader("Cache-Control", "private, no-store");
+
+        try {
+            await requireWithdrawalQueueDatabase();
+            const db = getFirestoreDb();
+            const roleSnapshot = await db.doc(adminRoleDocumentPath(reviewerId)).get();
+            if (roleSnapshot.data()?.role !== "admin") {
+                return res.status(403).json({ success: false, error: "admin_role_required" });
+            }
+
+            const requestsSnapshot = await db.collection("withdrawal_requests")
+                .where("status", "==", "REQUESTED")
+                .limit(50)
+                .get();
+            const requests = await Promise.all(requestsSnapshot.docs.map(async (doc) => {
+                const request = firestoreRequestData(doc.data(), doc.id);
+                const dispatch = await ensureDispatchRow(request);
+                return {
+                    ...publicRequest(request, dispatch),
+                    userId: request.uid,
+                    walletAddress: request.walletAddress,
+                    network: request.network,
+                    createdAt: request.createdAt,
+                };
+            }));
+            requests.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+            return res.status(200).json({ success: true, requests });
+        } catch (error) {
+            return sendError(res, error, "Withdrawal approval queue");
+        }
+    });
+
     router.get("/me", async (req, res) => {
         const uid = await requireAuthenticatedUser(req, res);
         if (!uid) return;
