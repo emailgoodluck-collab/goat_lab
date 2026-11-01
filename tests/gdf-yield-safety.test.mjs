@@ -39,6 +39,12 @@ test("financial status remains protected and withdrawal routes require authentic
     assert.equal(progressionImportResponse.status, 401, "guest progression import must require an authenticated user");
     const coinConversionResponse = await fetch(`${baseUrl}/api/fantasy/me/convert-coins`, { method: "POST" });
     assert.equal(coinConversionResponse.status, 401, "coin conversion must require an authenticated user");
+    const activityMeasurementResponse = await fetch(`${baseUrl}/api/fantasy/me/activity`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ eventId: "a7e6f4a1-e1d0-41fb-8e2a-abc123def456", actionType: "UI_INTERACTION" }),
+    });
+    assert.equal(activityMeasurementResponse.status, 401, "activity measurement must require authentication");
     const rewardFundingResponse = await fetch(`${baseUrl}/api/rewards/fund`, { method: "POST" });
     assert.equal(rewardFundingResponse.status, 404, "reward funding must require operator reconciliation access");
     const rewardAllocationResponse = await fetch(`${baseUrl}/api/rewards/allocate`, { method: "POST" });

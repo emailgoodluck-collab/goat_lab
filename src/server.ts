@@ -183,6 +183,10 @@ const coinConversionSchema = z.object({
     coinsToConvert: z.number().int().positive().max(1_000_000_000),
     idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
 });
+const appActivitySchema = z.object({
+    eventId: z.string().uuid(),
+    actionType: z.enum(["APP_NAVIGATION", "UI_INTERACTION", "TEST_ACTION"]),
+}).strict();
 const rewardFundingSchema = z.object({
     referenceId: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
     amountMinor: z.number().int().positive().max(1_000_000_000),
@@ -1091,6 +1095,48 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
+    }
+});
+
+app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = appActivitySchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ success: false, error: 'invalid_activity_event' });
+    }
+
+    try {
+        const eventRef = getFirestoreDb().collection('users').doc(userId)
+            .collection('activity_events').doc(parsed.data.eventId);
+        let alreadyProcessed = false;
+
+        await getFirestoreDb().runTransaction(async (transaction) => {
+            const eventSnapshot = await transaction.get(eventRef);
+            if (eventSnapshot.exists) {
+                if (eventSnapshot.data()?.actionType !== parsed.data.actionType) {
+                    throw new Error('activity_event_id_conflict');
+                }
+                alreadyProcessed = true;
+                return;
+            }
+            transaction.create(eventRef, {
+                actionType: parsed.data.actionType,
+                recordedAt: new Date().toISOString(),
+            });
+        });
+
+        return res.status(200).json({
+            success: true,
+            activity: { actionType: parsed.data.actionType, recorded: true, alreadyProcessed },
+        });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : '';
+        if (message === 'activity_event_id_conflict') {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error('/api/fantasy/me/activity POST error:', err);
+        return respondWithFirestoreError(res, err, 'Failed to measure app activity');
     }
 });
 
