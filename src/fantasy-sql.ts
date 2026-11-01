@@ -616,6 +616,7 @@ export async function listFantasyPlayers(): Promise<FantasyPlayerRecord[]> {
         `SELECT p.*, s.user_id AS drafted_by, s.drafted_at
          FROM fantasy_players p
          LEFT JOIN fantasy_squad_players s ON s.player_id = p.id
+         WHERE p.synced_at = (SELECT MAX(synced_at) FROM fantasy_players)
          ORDER BY CASE p.position WHEN 'GK' THEN 1 WHEN 'DEF' THEN 2 WHEN 'MID' THEN 3 ELSE 4 END,
                   p.price DESC, p.name`,
     );

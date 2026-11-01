@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  isPlayerRegistryStale,
   parseFantasyPlayerNews,
   parseFinishedGameweeks,
   parseNextGameweekDeadline,
 } from "../dist/fpl-sync.js";
+
+test("refreshes the official player registry when it is missing, invalid, or older than 15 minutes", () => {
+  const now = Date.parse("2026-11-01T20:00:00.000Z");
+
+  assert.equal(isPlayerRegistryStale(null, now), true);
+  assert.equal(isPlayerRegistryStale("not-a-date", now), true);
+  assert.equal(isPlayerRegistryStale(now - 15 * 60 * 1000, now), true);
+  assert.equal(isPlayerRegistryStale(now - 15 * 60 * 1000 + 1, now), false);
+  assert.equal(isPlayerRegistryStale(now + 1, now), false);
+  assert.equal(isPlayerRegistryStale(now + 5 * 60 * 1000 + 1, now), true);
+});
 
 test("uses the official next gameweek and normalizes its deadline to UTC", () => {
   assert.deepEqual(

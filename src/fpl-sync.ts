@@ -48,6 +48,26 @@ const POSITION_BY_ELEMENT: Record<number, string> = {
     4: "FW",
 };
 
+export const PLAYER_REGISTRY_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+
+export function isPlayerRegistryStale(
+    lastSyncedAt: Date | string | number | null | undefined,
+    now = Date.now(),
+): boolean {
+    if (lastSyncedAt === null || lastSyncedAt === undefined) return true;
+    const syncedAt = lastSyncedAt instanceof Date
+        ? lastSyncedAt.getTime()
+        : typeof lastSyncedAt === "number"
+            ? lastSyncedAt
+            : Date.parse(lastSyncedAt);
+    const age = now - syncedAt;
+    return !Number.isFinite(syncedAt)
+        || !Number.isFinite(now)
+        || age < -5 * 60 * 1000
+        || age >= PLAYER_REGISTRY_REFRESH_INTERVAL_MS;
+}
+
+
 function parseFplNumber(value: string): number {
     const parsed = Number.parseFloat(value);
     return Number.isFinite(parsed) ? parsed : 0;

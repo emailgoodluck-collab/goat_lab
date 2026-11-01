@@ -25,6 +25,7 @@ import {
     getFantasyPlayerNews,
     getFinishedGameweeks,
     getNextGameweekDeadline,
+    isPlayerRegistryStale,
     syncPlayersToSql,
 } from "./fpl-sync.js";
 import { getArenaLiveScores } from "./live-scores.js";
@@ -317,7 +318,11 @@ let playerSyncPromise: Promise<void> | null = null;
 
 async function getPlayerRegistry() {
     let players = await listFantasyPlayers();
-    if (players.length > 0) return players;
+    const latestSync = players.reduce(
+        (latest, player) => Math.max(latest, Date.parse(player.syncedAt) || 0),
+        0,
+    );
+    if (players.length > 0 && !isPlayerRegistryStale(latestSync)) return players;
 
     if (!playerSyncPromise) {
         playerSyncPromise = syncPlayersToSql()
@@ -337,6 +342,13 @@ async function getPlayerRegistry() {
     await playerSyncPromise;
     players = await listFantasyPlayers();
     if (players.length === 0) throw new Error("player_registry_empty");
+    const refreshedAt = players.reduce(
+        (latest, player) => Math.max(latest, Date.parse(player.syncedAt) || 0),
+        0,
+    );
+    if (isPlayerRegistryStale(refreshedAt)) {
+        throw new Error("player_registry_refresh_incomplete");
+    }
     return players;
 }
 
