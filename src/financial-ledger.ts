@@ -29,6 +29,7 @@ export interface LedgerEntry {
 }
 
 export const MIN_WITHDRAWAL_MINOR_UNITS = 300;
+export const NATIVE_ACTIVITY_COINS_PER_EVENT = 1;
 const CONTEST_POOL_SHARES = [
     { key: "firstPlaceMinor", basisPoints: 5_000 },
     { key: "secondPlaceMinor", basisPoints: 3_000 },
@@ -193,6 +194,9 @@ export function creditFundedCoins(wallet: FundedCoinWallet, amountMinor: number)
     };
 }
 
+export function creditNativeActivityCoin(wallet: FundedCoinWallet): FundedCoinWallet {
+    return creditFundedCoins(wallet, NATIVE_ACTIVITY_COINS_PER_EVENT);
+}
 export function convertFundedCoins(
     wallet: FundedCoinWallet,
     amountCoins: number,

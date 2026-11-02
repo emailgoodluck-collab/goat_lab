@@ -18,6 +18,7 @@ test("shows a concise coin estimate and lets managers save payout details", () =
           withdrawalsEnabled: false,
         },
       },
+      walletLedgerEntries: [{ type: "NATIVE_ACTIVITY_CREDIT", coinsCredited: 1, amountMinor: 1, currency: "USD", createdAt: "2026-11-01T12:00:00.000Z" }],
       walletExists: true,
       walletError: "",
       profileError: "",
@@ -51,6 +52,7 @@ test("shows a concise coin estimate and lets managers save payout details", () =
   assert.match(html, /data-action="reveal-wallet-balance"/);
   assert.doesNotMatch(html, /Requests cannot currently be submitted|estimate does not enable a payout/);
   assert.match(html, /data-value="1,250"/);
+  assert.match(html, /\+1 coin from app activity/);
 });
 
 test("does not display default zeroes as a saved wallet when the UID has no wallet record", () => {

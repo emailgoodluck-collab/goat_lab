@@ -69,15 +69,17 @@ export function renderProfileRoute(core) {
             const amount = Number.isSafeInteger(Number(entry.amountMinor)) && Number(entry.amountMinor) >= 0
                 ? Number(entry.amountMinor)
                 : 0;
-            const description = type === 'ACTIVITY_REWARD_CREDIT'
-                ? `+${amount} funded credits`
-                : type === 'ACTIVITY_REWARD_CAPPED'
-                    ? 'Daily activity limit reached'
-                    : type === 'FUNDED_REWARD_CREDIT'
-                        ? `+${amount} funded credits`
-                        : type === 'COIN_CONVERSION_CREDIT'
-                            ? `${Number(entry.coinsConverted) || 0} credits converted · +$${(amount / 100).toFixed(2)} available`
-                            : `${entry.currency || 'USD'} ${(amount / 100).toFixed(2)}`;
+            const description = type === 'NATIVE_ACTIVITY_CREDIT'
+                ? `+${Number(entry.coinsCredited) || 0} coin from app activity`
+                : type === 'ACTIVITY_REWARD_CREDIT'
+                    ? `+${amount} funded credits`
+                    : type === 'ACTIVITY_REWARD_CAPPED'
+                        ? 'Daily activity limit reached'
+                        : type === 'FUNDED_REWARD_CREDIT'
+                            ? `+${amount} funded credits`
+                            : type === 'COIN_CONVERSION_CREDIT'
+                                ? `${Number(entry.coinsConverted) || 0} credits converted · +$${(amount / 100).toFixed(2)} available`
+                                : `${entry.currency || 'USD'} ${(amount / 100).toFixed(2)}`;
             const timestamp = entry.createdAt ? new Date(entry.createdAt) : null;
             const dateText = timestamp && Number.isFinite(timestamp.getTime())
                 ? timestamp.toLocaleString()
@@ -161,7 +163,7 @@ export function renderProfileRoute(core) {
                     : engagementActivity
                         ? `<p class="panel-caption">${engagementTotal.toLocaleString()} server-recorded events · ${engagementThisMonth.toLocaleString()} this month.</p>`
                         : '<p class="panel-caption">Community activity measurement is unavailable.</p>'}
-                <p class="panel-caption">This counter records successful forum and challenge actions. It is an activity measure, not coin earnings, and does not change your balance.</p>
+                <p class="panel-caption">Each authenticated navigation or general app action credits one coin. Squad, lineup, and transfer operations do not earn coins. Community activity is shown separately.</p>
                 <p class="panel-caption">Available earnings: ${availableEarnings === '—' ? '—' : `$${escapeHtml(availableEarnings)}`} USD</p>
                 <p class="panel-caption">${escapeHtml(conversionText)}</p>
                 ${core.state.walletConversionError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletConversionError)}</p>` : ''}

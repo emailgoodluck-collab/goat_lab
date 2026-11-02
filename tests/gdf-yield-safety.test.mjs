@@ -44,7 +44,7 @@ test("financial status remains protected and withdrawal routes require authentic
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ eventId: "a7e6f4a1-e1d0-41fb-8e2a-abc123def456", actionType: "UI_INTERACTION" }),
     });
-    assert.equal(activityMeasurementResponse.status, 401, "activity measurement must require authentication");
+    assert.equal(activityMeasurementResponse.status, 401, "native activity credits must require authentication");
     const rewardFundingResponse = await fetch(`${baseUrl}/api/rewards/fund`, { method: "POST" });
     assert.equal(rewardFundingResponse.status, 404, "reward funding must require operator reconciliation access");
     const rewardAllocationResponse = await fetch(`${baseUrl}/api/rewards/allocate`, { method: "POST" });

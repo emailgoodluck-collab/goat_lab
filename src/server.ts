@@ -34,7 +34,7 @@ import {
     convertGameCreditsToUsdMinor,
     previewGameCreditConversion,
 } from "./conversion-policy.js";
-import { convertFundedCoins, creditFundedCoins } from "./financial-ledger.js";
+import { convertFundedCoins, creditFundedCoins, NATIVE_ACTIVITY_COINS_PER_EVENT } from "./financial-ledger.js";
 import { allocateEngagementPool } from "./engagement-allocation.js";
 import { startEngagementSettlementWorker } from "./engagement-settlement-worker.js";
 import { createWithdrawalRoutes, startWithdrawalQueueReconciler } from "./withdrawal-routes.js";
@@ -1107,39 +1107,86 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
     }
 
     try {
-        const eventRef = getFirestoreDb().collection('users').doc(userId)
-            .collection('activity_events').doc(parsed.data.eventId);
-        let alreadyProcessed = false;
+        const db = getFirestoreDb();
+        const userRef = db.collection('users').doc(userId);
+        const activityRef = userRef.collection('activity_events').doc(parsed.data.eventId);
+        const walletRef = userRef.collection('wallets').doc('primary');
+        const ledgerRef = userRef.collection('ledger_entries')
+            .doc(`native_activity_${parsed.data.eventId}`);
+        let result: { coins: number; alreadyProcessed: boolean } | undefined;
 
-        await getFirestoreDb().runTransaction(async (transaction) => {
-            const eventSnapshot = await transaction.get(eventRef);
-            if (eventSnapshot.exists) {
-                if (eventSnapshot.data()?.actionType !== parsed.data.actionType) {
+        await db.runTransaction(async (transaction) => {
+            const [activitySnapshot, walletSnapshot, ledgerSnapshot] = await Promise.all([
+                transaction.get(activityRef),
+                transaction.get(walletRef),
+                transaction.get(ledgerRef),
+            ]);
+            const wallet = walletSnapshot.data() || {};
+            if (ledgerSnapshot.exists) {
+                const recordedAction = ledgerSnapshot.data()?.actionType;
+                if (recordedAction !== parsed.data.actionType) {
                     throw new Error('activity_event_id_conflict');
                 }
-                alreadyProcessed = true;
+                result = { coins: Number(wallet.coins ?? 0), alreadyProcessed: true };
                 return;
             }
-            transaction.create(eventRef, {
+            if (activitySnapshot.exists
+                && activitySnapshot.data()?.actionType !== parsed.data.actionType) {
+                throw new Error('activity_event_id_conflict');
+            }
+
+            const creditedWallet = creditFundedCoins(wallet, NATIVE_ACTIVITY_COINS_PER_EVENT);
+            const now = new Date().toISOString();
+            transaction.set(walletRef, {
+                ...creditedWallet,
+                currency: 'USD',
+                currencyExponent: 2,
+                updatedAt: now,
+            }, { merge: true });
+            if (!activitySnapshot.exists) {
+                transaction.create(activityRef, {
+                    actionType: parsed.data.actionType,
+                    recordedAt: now,
+                });
+            }
+            transaction.create(ledgerRef, {
+                type: 'NATIVE_ACTIVITY_CREDIT',
+                referenceId: parsed.data.eventId,
                 actionType: parsed.data.actionType,
-                recordedAt: new Date().toISOString(),
+                amountMinor: NATIVE_ACTIVITY_COINS_PER_EVENT,
+                coinsCredited: NATIVE_ACTIVITY_COINS_PER_EVENT,
+                currency: 'USD',
+                currencyExponent: 2,
+                createdAt: now,
             });
+            result = {
+                coins: Number(creditedWallet.coins),
+                alreadyProcessed: false,
+            };
         });
 
+        if (!result) throw new Error('native_activity_credit_unavailable');
         return res.status(200).json({
             success: true,
-            activity: { actionType: parsed.data.actionType, recorded: true, alreadyProcessed },
+            activity: {
+                actionType: parsed.data.actionType,
+                coinsCredited: result.alreadyProcessed ? 0 : NATIVE_ACTIVITY_COINS_PER_EVENT,
+                ...result,
+            },
         });
     } catch (err) {
         const message = err instanceof Error ? err.message : '';
         if (message === 'activity_event_id_conflict') {
             return res.status(409).json({ success: false, error: message });
         }
+        if (message === 'invalid_coin_balance' || message === 'invalid_funded_coin_balance'
+            || message === 'invalid_availableEarningsMinor' || message === 'ledger_amount_overflow') {
+            return res.status(409).json({ success: false, error: message });
+        }
         console.error('/api/fantasy/me/activity POST error:', err);
-        return respondWithFirestoreError(res, err, 'Failed to measure app activity');
+        return respondWithFirestoreError(res, err, 'Failed to credit app activity');
     }
 });
-
 app.get('/api/fantasy/me/engagement', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
