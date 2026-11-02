@@ -1,5 +1,22 @@
 {
   "projects": {
     "default": "fantasy-edge-2hlqj"
-  }
+  },
+  "targets": {
+    "the-source-cc028": {
+      "hosting": {
+        "fantasy-edge-2hlqj": [
+          "fantasy-edge-2hlqj"
+        ]
+      }
+    },
+    "fantasy-edge-2hlqj": {
+      "hosting": {
+        "fantasy-edge-2hlqj": [
+          "fantasy-edge-2hlqj"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }
