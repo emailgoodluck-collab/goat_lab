@@ -24,6 +24,10 @@ export function renderProfileRoute(core) {
         && Number(wallet.availableEarningsMinor) >= 0
         ? Number(wallet.availableEarningsMinor)
         : 0;
+    const escrowedWagersMinor = Number.isSafeInteger(Number(wallet.escrowedWagersMinor))
+        && Number(wallet.escrowedWagersMinor) >= 0
+        ? Number(wallet.escrowedWagersMinor)
+        : 0;
     const withdrawalCapacityMinor = Number.isSafeInteger(Number(wallet.withdrawalCapacityMinor))
         && Number(wallet.withdrawalCapacityMinor) >= 0
         ? Number(wallet.withdrawalCapacityMinor)
@@ -73,13 +77,21 @@ export function renderProfileRoute(core) {
                 ? `+${Number(entry.coinsCredited) || 0} coin from app activity`
                 : type === 'ACTIVITY_REWARD_CREDIT'
                     ? `+${amount} funded credits`
-                    : type === 'ACTIVITY_REWARD_CAPPED'
-                        ? 'Daily activity limit reached'
-                        : type === 'FUNDED_REWARD_CREDIT'
-                            ? `+${amount} funded credits`
-                            : type === 'COIN_CONVERSION_CREDIT'
-                                ? `${Number(entry.coinsConverted) || 0} credits converted · +$${(amount / 100).toFixed(2)} available`
-                                : `${entry.currency || 'USD'} ${(amount / 100).toFixed(2)}`;
+                : type === 'ACTIVITY_REWARD_CAPPED'
+                    ? 'Daily activity limit reached'
+                    : type === 'FUNDED_REWARD_CREDIT'
+                        ? `+${amount} funded credits`
+                        : type === 'COIN_CONVERSION_CREDIT'
+                            ? `${Number(entry.coinsConverted) || 0} credits converted · +$${(amount / 100).toFixed(2)} available`
+                            : type === 'WAGER_STAKE_DEBIT'
+                                ? `Wager stake reserved · ${Number(entry.coinStake) || 0} coins + $${((Number(entry.earningsStakeMinor) || 0) / 100).toFixed(2)} earnings`
+                                : type === 'WAGER_REFUND'
+                                    ? `Wager refunded · ${Number(entry.coinStake) || 0} coins + $${((Number(entry.earningsStakeMinor) || 0) / 100).toFixed(2)} earnings returned`
+                                    : type === 'WAGER_SETTLEMENT'
+                                        ? amount > 0
+                                            ? `Wager settled · $${(amount / 100).toFixed(2)} earnings credited`
+                                            : `Wager settled · $${((Number(entry.wagerStakeMinor) || 0) / 100).toFixed(2)} equivalent stake lost`
+                                        : `${entry.currency || 'USD'} ${(amount / 100).toFixed(2)}`;
             const timestamp = entry.createdAt ? new Date(entry.createdAt) : null;
             const dateText = timestamp && Number.isFinite(timestamp.getTime())
                 ? timestamp.toLocaleString()
@@ -165,6 +177,7 @@ export function renderProfileRoute(core) {
                         : '<p class="panel-caption">Community activity measurement is unavailable.</p>'}
                 <p class="panel-caption">Each authenticated navigation or general app action credits one coin. Squad, lineup, and transfer operations do not earn coins. Community activity is shown separately.</p>
                 <p class="panel-caption">Available earnings: ${availableEarnings === '—' ? '—' : `$${escapeHtml(availableEarnings)}`} USD</p>
+                <p class="panel-caption">Reserved for wagers: ${walletRecordAvailable ? `$${(escrowedWagersMinor / 100).toFixed(2)} USD equivalent` : '—'}. Reserved stakes cannot be converted or withdrawn.</p>
                 <p class="panel-caption">${escapeHtml(conversionText)}</p>
                 ${core.state.walletConversionError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletConversionError)}</p>` : ''}
                 ${core.state.walletConversionMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.walletConversionMessage)}</p>` : ''}

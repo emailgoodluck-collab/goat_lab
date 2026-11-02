@@ -1,7 +1,8 @@
-import { createFirestormCore } from './core.js?v=20261028-weekly-lineup-1';
+import { createFirestormCore } from './core.js?v=20261105-wager-wallet-1';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
+    getFantasyIdToken,
     initializeFantasyAuth,
     subscribeFantasyAuthState,
     sendFantasyPasswordReset,
@@ -11,9 +12,9 @@ import {
 import { getAuthErrorMessage } from './auth-errors.js?v=20261009-email-auth-1';
 import { renderDraftRoute } from './views/draft.js?v=20261014-guest-draft-3';
 import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=20261015-banter-ground-2';
-import { renderProfileRoute } from './views/profile.js?v=20261024-account-wallet-identity-1';
+import { renderProfileRoute } from './views/profile.js?v=20261025-activity-earnings-1';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
-import { renderChallengeRoute } from './views/challenge.js?v=20261023-live-competition-standings-1';
+import { renderChallengeRoute } from './views/challenge.js?v=20261105-wager-wallet-1';
 import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261028-manager-lineup-1';
 import { renderLineupRoute } from './views/lineup.js?v=20261028-weekly-lineup-1';
 import { renderHistoryRoute } from './views/history.js?v=20261028-manager-lineup-1';
@@ -30,6 +31,20 @@ const ROUTES = {
     forum: renderForumRoute,
     profile: renderProfileRoute,
 };
+
+const NON_EARNING_ROSTER_ACTIONS = new Set([
+    'toggle-player',
+    'auto-pick-squad',
+    'lock-season-roster',
+    'transfer-out',
+    'transfer-in',
+    'cancel-transfer',
+    'set-formation',
+    'set-captain',
+    'toggle-starting-player',
+    'confirm-lineup',
+    'refresh-roster',
+]);
 
 const APP_NAV_ITEMS = [
     ['fantasy', 'Game home', '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1V10Z"/>'],
@@ -312,6 +327,75 @@ function render() {
     document.title = `Goal Diggers Fantasy | ${core.getRouteDescriptor(route).title}`;
 }
 
+async function dispatchActivityTelemetry(actionType) {
+    if (!authUser) return;
+    if (!window.crypto?.randomUUID) {
+        console.error('Activity measurement was not recorded: secure event IDs are unavailable.');
+        return;
+    }
+
+    try {
+        const idToken = await getFantasyIdToken();
+        if (!idToken) return;
+        const apiBase = String(window.__FANTASY_API_BASE__ || '/api').replace(/\/+$/, '');
+        const response = await fetch(`${apiBase}/fantasy/me/activity`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+                eventId: window.crypto.randomUUID(),
+                actionType,
+            }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload.success !== true) {
+            throw new Error(payload.error || `activity_credit_${response.status}`);
+        }
+        if (payload.activity?.alreadyProcessed !== true) {
+            await core.refreshWallet();
+        }
+    } catch (error) {
+        console.error('Activity coin credit failed:', error);
+    }
+}
+
+let lastNavigationLocation = '';
+
+function dispatchNavigationTelemetry() {
+    const locationKey = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (locationKey === lastNavigationLocation) return;
+    lastNavigationLocation = locationKey;
+    void dispatchActivityTelemetry('APP_NAVIGATION');
+}
+
+document.addEventListener('click', (event) => {
+    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action && NON_EARNING_ROSTER_ACTIONS.has(action)) return;
+    if (event.target.closest('a[href^="#"], [data-action="navigate"], button[type="submit"], input, select, textarea')) {
+        return;
+    }
+    const actionType = event.target.closest('[data-track-activity="TEST_ACTION"]')
+        ? 'TEST_ACTION'
+        : 'UI_INTERACTION';
+    void dispatchActivityTelemetry(actionType);
+});
+
+document.addEventListener('change', (event) => {
+    if (event.isTrusted && event.target instanceof Element
+        && event.target.matches('input, select, textarea')) {
+        void dispatchActivityTelemetry('UI_INTERACTION');
+    }
+});
+
+document.addEventListener('submit', (event) => {
+    if (event.isTrusted && event.target instanceof HTMLFormElement) {
+        void dispatchActivityTelemetry('UI_INTERACTION');
+    }
+});
+
 document.addEventListener('click', async (event) => {
     const action = event.target.closest('[data-action]');
     if (!action) return;
@@ -473,6 +557,16 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
+    if (name === 'respond-to-wager') {
+        void core.respondToWager(action.dataset.wagerId, action.dataset.decision);
+        return;
+    }
+
+    if (name === 'cancel-wager') {
+        void core.cancelWager(action.dataset.wagerId);
+        return;
+    }
+
     if (name === 'toggle-wallet-balance' || name === 'reveal-wallet-balance') {
         walletBalanceVisible = !walletBalanceVisible;
         syncWalletBalanceDisplay();
@@ -603,6 +697,21 @@ document.addEventListener('input', (event) => {
 document.addEventListener('submit', (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
+    if (form.matches('[data-action="wager-pool-join"]')) {
+        event.preventDefault();
+        const stakeMinor = Number(new FormData(form).get('stakeMinor'));
+        void core.joinWagerPool(form.dataset.period, stakeMinor);
+        return;
+    }
+    if (form.matches('[data-action="head-to-head-wager"]')) {
+        event.preventDefault();
+        const formData = new FormData(form);
+        void core.createHeadToHeadWager(
+            formData.get('opponentId'),
+            Number(formData.get('stakeMinor')),
+        );
+        return;
+    }
     if (form.matches('[data-action="forum-form"]')) {
         event.preventDefault();
         const input = form.querySelector('[name="message"]');
@@ -687,11 +796,14 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', dispatchNavigationTelemetry);
+window.addEventListener('popstate', dispatchNavigationTelemetry);
 core.onChange(render);
 render();
 void initializeFantasyAuth()
     .then(async () => {
         authUser = await getFantasyUser();
+        if (authUser) dispatchNavigationTelemetry();
         renderAuthSession();
         const authInitializationError = getFantasyAuthInitializationError();
         if (authInitializationError) {

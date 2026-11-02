@@ -1510,6 +1510,29 @@ button.table-row:hover,
     gap: 7px;
 }
 
+.wager-form {
+    display: grid;
+    gap: 12px;
+    max-width: 520px;
+    margin-top: 12px;
+}
+
+.wager-form label {
+    display: grid;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.wager-form input {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+}
+
 .history-gameweeks {
     display: flex;
     flex-wrap: wrap;

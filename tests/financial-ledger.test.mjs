@@ -5,9 +5,14 @@ import {
   completeWithdrawal,
   convertFundedCoins,
   creditFundedCoins,
+  creditNativeActivityCoin,
   parseEarningsLedger,
   releaseWithdrawal,
+  refundWagerStake,
+  reserveWagerStake,
+  settleContestWagerPool,
   reserveWithdrawal,
+  settleWagerStake,
 } from "../dist/financial-ledger.js";
 
 const ledger = {
@@ -78,6 +83,16 @@ test("funded reward credits increase coin and backed balances together", () => {
     currencyExponent: 2,
   });
   assert.throws(() => creditFundedCoins({ coins: -1, fundedCoins: 0 }, 100), /invalid_coin_balance/);
+});
+
+test("native app activity credits one coin and rejects invalid wallet balances", () => {
+  const credited = creditNativeActivityCoin({ coins: 120, fundedCoins: 80 });
+  assert.equal(credited.coins, 121);
+  assert.equal(credited.fundedCoins, 81);
+  assert.equal(credited.availableEarningsMinor, 0);
+  assert.equal(credited.escrowedWagersMinor, 0);
+  assert.throws(() => creditNativeActivityCoin({ coins: Number.MAX_SAFE_INTEGER }), /ledger_amount_overflow/);
+  assert.throws(() => creditNativeActivityCoin({ coins: 0, fundedCoins: -1 }), /invalid_funded_coin_balance/);
 });
 
 test("coin conversion moves only funded credits into available earnings minor units", () => {
@@ -167,4 +182,111 @@ test("rejects invalid contest pool amounts", () => {
   for (const amount of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => allocateContestGrossPool(amount), /invalid_contest_pool/);
   }
+});
+
+test("reserves funded coins first and converted earnings for the remaining wager value", () => {
+  const result = reserveWagerStake({
+    coins: 80,
+    fundedCoins: 60,
+    availableEarningsMinor: 50,
+    escrowedWagersMinor: 10,
+  }, 100);
+
+  assert.deepEqual(result.stake, {
+    amountMinor: 100,
+    coinStake: 60,
+    earningsStakeMinor: 40,
+  });
+  assert.equal(result.wallet.coins, 20);
+  assert.equal(result.wallet.fundedCoins, 0);
+  assert.equal(result.wallet.availableEarningsMinor, 10);
+  assert.equal(result.wallet.escrowedWagersMinor, 110);
+});
+
+test("wager refunds restore the original wallet sources and release escrow", () => {
+  const initialWallet = {
+    coins: 80,
+    fundedCoins: 60,
+    availableEarningsMinor: 50,
+    escrowedWagersMinor: 10,
+  };
+  const reserved = reserveWagerStake(initialWallet, 100);
+  const refunded = refundWagerStake(reserved.wallet, reserved.stake);
+
+  assert.equal(refunded.coins, initialWallet.coins);
+  assert.equal(refunded.fundedCoins, initialWallet.fundedCoins);
+  assert.equal(refunded.availableEarningsMinor, initialWallet.availableEarningsMinor);
+  assert.equal(refunded.escrowedWagersMinor, initialWallet.escrowedWagersMinor);
+});
+
+test("wager settlement removes each stake from escrow and credits only the verified payout", () => {
+  const reserved = reserveWagerStake({
+    coins: 100,
+    fundedCoins: 100,
+    availableEarningsMinor: 0,
+    escrowedWagersMinor: 0,
+  }, 100);
+  const settled = settleWagerStake(reserved.wallet, reserved.stake, 250);
+
+  assert.equal(settled.coins, 0);
+  assert.equal(settled.fundedCoins, 0);
+  assert.equal(settled.availableEarningsMinor, 250);
+  assert.equal(settled.escrowedWagersMinor, 0);
+});
+
+test("wager stakes reject unbacked funds, invalid payouts, and escrow underflow", () => {
+  assert.throws(
+    () => reserveWagerStake({ coins: 50, fundedCoins: 50, availableEarningsMinor: 10 }, 61),
+    /insufficient_available_earnings/,
+  );
+  assert.throws(
+    () => reserveWagerStake({ coins: 50, fundedCoins: 50, availableEarningsMinor: 0 }, 51),
+    /insufficient_available_earnings/,
+  );
+  assert.throws(
+    () => settleWagerStake({ escrowedWagersMinor: 0 }, { amountMinor: 10, coinStake: 10, earningsStakeMinor: 0 }, 0),
+    /insufficient_wager_escrow/,
+  );
+  assert.throws(
+    () => settleWagerStake({ escrowedWagersMinor: 10 }, { amountMinor: 10, coinStake: 10, earningsStakeMinor: 0 }, -1),
+    /invalid_wager_payout/,
+  );
+});
+
+test("settles an official weekly or monthly pool using the configured shares", () => {
+  const outcome = settleContestWagerPool([
+    { uid: "manager-a", score: 100, stakeMinor: 100 },
+    { uid: "manager-b", score: 90, stakeMinor: 100 },
+    { uid: "manager-c", score: 80, stakeMinor: 100 },
+    { uid: "manager-d", score: 70, stakeMinor: 100 },
+  ]);
+
+  assert.equal(outcome.refund, false);
+  assert.equal(outcome.payouts.get("manager-a"), 200);
+  assert.equal(outcome.payouts.get("manager-b"), 120);
+  assert.equal(outcome.payouts.get("manager-c"), 60);
+  assert.equal(outcome.enterpriseShareMinor, 20);
+  assert.equal(
+    [...outcome.payouts.values()].reduce((sum, amount) => sum + amount, 0)
+      + outcome.enterpriseShareMinor,
+    400,
+  );
+});
+
+test("refunds all pool stakes when fewer than three managers enter or a paid place ties", () => {
+  const twoEntries = settleContestWagerPool([
+    { uid: "manager-a", score: 100, stakeMinor: 100 },
+    { uid: "manager-b", score: 90, stakeMinor: 100 },
+  ]);
+  assert.equal(twoEntries.refund, true);
+  assert.equal(twoEntries.result, "refunded_insufficient_entries");
+
+  const tiedSecond = settleContestWagerPool([
+    { uid: "manager-a", score: 100, stakeMinor: 100 },
+    { uid: "manager-b", score: 90, stakeMinor: 100 },
+    { uid: "manager-c", score: 90, stakeMinor: 100 },
+  ]);
+  assert.equal(tiedSecond.refund, true);
+  assert.equal(tiedSecond.result, "refunded_tied_standings");
+  assert.equal(tiedSecond.enterpriseShareMinor, 0);
 });

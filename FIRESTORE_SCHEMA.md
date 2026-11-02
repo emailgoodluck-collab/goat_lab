@@ -178,21 +178,43 @@ When a user levels up, a notification is created:
 ## Financial integration status in this workspace
 
 This section describes the local code snapshot, not the enterprise's revenue model,
-compute metrics, user entitlements, or settlement policy. The routed client currently
-keeps wallet and payout messaging out of the user interface. Historical wallet documents
-are not deleted or converted by this code.
+compute metrics, user entitlements, or settlement policy. Historical wallet documents
+are not deleted, merged, or converted by this code.
 
-The local API snapshot has an authenticated, read-only wallet endpoint for the existing
-`users/{uid}/wallets/primary` document. It returns stored coin and ledger balance fields
-without creating or changing them. No stored wallet or withdrawal-request documents were
-deleted by these code changes; no production deployment was made.
+The authenticated wallet endpoint reads `users/{uid}/wallets/primary` and returns the
+verified Firebase account identity alongside it. On that request, the server upserts
+`fantasy_account_registry/{uid}` with the account ID, normalized email (when present),
+Firebase project, last sign-in provider, and first/last-seen timestamps. This registry is
+server-only under `firestore.rules`; email is searchable support metadata, never an
+account-merging key. Wallets and ledger entries remain bound to the Firebase UID.
 
-Pure ledger transition helpers are restored in `src/financial-ledger.ts`; they are not
-connected to Firestore writes or a payout provider in this workspace. The code does not
-yet connect client activity counters to the enterprise compute-metric source. Do not
-infer that this local integration gap defines enterprise policy. The supplied EVM
-example generated a transaction-looking hash without signing or broadcasting a
-transaction, so it cannot be used as evidence of a completed transfer.
+When the authenticated UID has no wallet document, the client says that no wallet record
+is linked to that sign-in and does not display default zeroes as a verified financial
+balance. It does not search or merge other accounts. No stored wallet or withdrawal
+request is changed merely by deploying this code. Wallet writes occur only through
+authenticated server transactions triggered by app activity, conversion, withdrawal,
+or wager actions.
+
+Wagers are stored server-side in `fantasy_wagers/{wagerId}` with per-manager stake
+records in `fantasy_wagers/{wagerId}/participants/{uid}`. The authenticated API uses
+Firestore transactions to reserve funded coins first and available USD earnings second,
+update `users/{uid}/wallets/primary.escrowedWagersMinor`, and create immutable entries
+under `users/{uid}/ledger_entries`. Clients do not write wager, wallet, or ledger
+documents directly; the Admin SDK performs these writes after verifying the Firebase ID
+token.
+
+Native activity credits also use server-verified transactions. Unique request IDs are
+recorded under `users/{uid}/activity_events/{eventId}` and mirrored in the user's
+immutable ledger, making retries idempotent.
+
+Head-to-head wagers use saved confirmed-lineup snapshots and official FPL scores only
+after the event is both `finished` and `data_checked`; missing player scores defer
+settlement. Weekly/monthly pools use the official manager standings, with 50% / 30% / 15% for the
+top three and 5% recorded in `platform_ledger_entries`. Ties, declines, eligible
+cancellations, and pools with fewer than three entrants refund each stake to its
+original coin/USD source. A five-minute server worker checks final results; a sleeping
+Render Free service can delay settlement until it wakes or a manager opens the wager
+page. Wagering spends existing earned resources and does not create earnings.
 
 ## Firestore Security Rules
 

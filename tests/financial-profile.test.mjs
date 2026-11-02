@@ -9,16 +9,31 @@ test("shows a concise coin estimate and lets managers save payout details", () =
         coins: 1250,
         fundedCoins: 1250,
         availableEarningsMinor: 300,
+        escrowedWagersMinor: 125,
+        withdrawalCapacityMinor: 1550,
         conversionPreview: {
           available: true,
           usdtAmount: "12.50",
-          minimumWithdrawalCredits: 1000,
-          minimumWithdrawalUsdt: "10.00",
+          minimumWithdrawalCredits: 300,
+          minimumWithdrawalUsdt: "3.00",
           eligibleForWithdrawal: true,
           withdrawalsEnabled: false,
         },
       },
-      walletLedgerEntries: [{ type: "NATIVE_ACTIVITY_CREDIT", coinsCredited: 1, amountMinor: 1, currency: "USD", createdAt: "2026-11-01T12:00:00.000Z" }],
+      walletLedgerEntries: [{
+        type: "NATIVE_ACTIVITY_CREDIT",
+        amountMinor: 1,
+        coinsCredited: 1,
+        currency: "USD",
+        createdAt: "2026-11-01T12:00:00.000Z",
+      }, {
+        type: "WAGER_STAKE_DEBIT",
+        amountMinor: 100,
+        coinStake: 50,
+        earningsStakeMinor: 50,
+        currency: "USD",
+        createdAt: "2026-11-01T12:05:00.000Z",
+      }],
       walletExists: true,
       walletError: "",
       profileError: "",
@@ -39,8 +54,11 @@ test("shows a concise coin estimate and lets managers save payout details", () =
     getProgressionPercent: () => 0,
   });
 
-  assert.match(html, /Funded balance: 1,250 credits · 12\.50 USDT available for conversion/);
+  assert.match(html, /Conversion balance: 1,250 credits · 12\.50 USDT available for conversion/);
   assert.match(html, /Available earnings: \$3\.00 USD/);
+  assert.match(html, /Reserved for wagers: \$1\.25 USD equivalent/);
+  assert.match(html, /max="15\.50"/);
+  assert.match(html, /then the coin balance at the current conversion rate/);
   assert.match(html, /data-action="convert-funded-coins"/);
   assert.doesNotMatch(html, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(html, /data-action="profile-save"/);
@@ -53,6 +71,8 @@ test("shows a concise coin estimate and lets managers save payout details", () =
   assert.doesNotMatch(html, /Requests cannot currently be submitted|estimate does not enable a payout/);
   assert.match(html, /data-value="1,250"/);
   assert.match(html, /\+1 coin from app activity/);
+  assert.match(html, /Wager stake reserved · 50 coins \+ \$0\.50 earnings/);
+  assert.match(html, /Squad, lineup, and transfer operations do not earn coins/);
 });
 
 test("does not display default zeroes as a saved wallet when the UID has no wallet record", () => {

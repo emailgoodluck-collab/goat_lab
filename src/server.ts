@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { FieldPath } from "firebase-admin/firestore";
 import { getFirestoreDb, getFirebaseAdminAuth } from "./firebase-admin.js";
 import {
     buildFantasyAccountIdentity,
@@ -29,12 +30,22 @@ import {
     syncPlayersToSql,
 } from "./fpl-sync.js";
 import { getArenaLiveScores } from "./live-scores.js";
+import { reportPulse } from "./sovereign-reporter.js";
 import {
     AUTHORITATIVE_CONVERSION_POLICY,
     convertGameCreditsToUsdMinor,
     previewGameCreditConversion,
 } from "./conversion-policy.js";
-import { convertFundedCoins, creditFundedCoins, NATIVE_ACTIVITY_COINS_PER_EVENT } from "./financial-ledger.js";
+import {
+    convertFundedCoins,
+    creditFundedCoins,
+    NATIVE_ACTIVITY_COINS_PER_EVENT,
+    refundWagerStake,
+    reserveWagerStake,
+    settleContestWagerPool,
+    settleWagerStake,
+    type WagerStake,
+} from "./financial-ledger.js";
 import { allocateEngagementPool } from "./engagement-allocation.js";
 import { startEngagementSettlementWorker } from "./engagement-settlement-worker.js";
 import { createWithdrawalRoutes, startWithdrawalQueueReconciler } from "./withdrawal-routes.js";
@@ -76,6 +87,7 @@ import {
 
 const app = express();
 const port = process.env.PORT ? Number(process.env.PORT) : 8080;
+const host = process.env.HOST?.trim() || "0.0.0.0";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, "..");
@@ -313,6 +325,466 @@ const createChallengeSchema = z.object({
 const respondToChallengeSchema = z.object({
     decision: z.enum(['accepted', 'declined']),
 });
+const wagerStakeSchema = z.object({
+    stakeMinor: z.number().int().positive().max(1_000_000_000),
+}).strict();
+const headToHeadWagerSchema = z.object({
+    opponentId: z.string().trim().min(1).max(128),
+    stakeMinor: z.number().int().positive().max(1_000_000_000),
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
+}).strict();
+const wagerResponseSchema = z.object({
+    decision: z.enum(["accepted", "declined"]),
+}).strict();
+
+type WagerPeriod = "weekly" | "monthly";
+type WagerRecord = {
+    id: string;
+    kind: "pool" | "head_to_head";
+    period: WagerPeriod | "head_to_head";
+    periodLabel: string;
+    stakeMinor: number;
+    status: "open" | "pending" | "accepted" | "settled" | "cancelled";
+    participantIds: string[];
+    gameweek?: number;
+    gameweeks?: number[];
+    lockAt?: string;
+    creatorUid: string;
+    creatorName: string;
+    targetUid?: string;
+    targetName?: string;
+    createdAt: string;
+    result?: string;
+};
+type WagerParticipantRecord = {
+    uid: string;
+    stake: WagerStake;
+    lineup?: ChallengeLineupPick[];
+};
+type WagerPoolSetup = {
+    id: string;
+    period: WagerPeriod;
+    periodKey: string;
+    periodLabel: string;
+    gameweek?: number;
+    gameweeks: number[];
+    lockAt: string;
+};
+
+const MAX_WAGER_POOL_PARTICIPANTS = 150;
+const WAGER_SETTLEMENT_INTERVAL_MS = 5 * 60 * 1000;
+
+function wagerEntryId(wagerId: string, userId: string, suffix: string): string {
+    const hash = createHash("sha256").update(`${wagerId}:${userId}:${suffix}`).digest("hex");
+    return `wager_${hash}`;
+}
+
+async function getWagerPoolSetup(period: WagerPeriod): Promise<WagerPoolSetup | null> {
+    if (period === "weekly") {
+        const event = await getChallengeGameweek();
+        const context = await getFantasyGameweekContext(event.id);
+        const lockAt = context.window.deadline;
+        if (!Number.isFinite(Date.parse(lockAt))) throw new Error("invalid_wager_lock_time");
+        const seasonKey = (process.env.FANTASY_SEASON_KEY || "2026/27").replaceAll("/", "-");
+        return {
+            id: `pool_weekly_${seasonKey}_${event.id}`,
+            period,
+            periodKey: `${seasonKey}-${event.id}`,
+            periodLabel: event.name,
+            gameweek: event.id,
+            gameweeks: [event.id],
+            lockAt,
+        };
+    }
+
+    const events = await getFantasyCurrentMonthGameweeks();
+    if (events.length === 0) return null;
+    const [firstEvent] = events;
+    const context = await getFantasyGameweekContext(firstEvent.id);
+    const lockAt = context.window.deadline;
+    if (!Number.isFinite(Date.parse(lockAt))) throw new Error("invalid_wager_lock_time");
+    const now = new Date();
+    const periodKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+    return {
+        id: `pool_monthly_${periodKey}`,
+        period,
+        periodKey,
+        periodLabel: `${new Intl.DateTimeFormat("en-US", {
+            month: "long",
+            year: "numeric",
+            timeZone: "UTC",
+        }).format(now)} (UTC)`,
+        gameweeks: events.map(({ id }) => id),
+        lockAt,
+    };
+}
+
+async function loadWagerLineup(userId: string, gameweek: number): Promise<ChallengeLineupPick[]> {
+    const { window } = await getFantasyGameweekContext(gameweek);
+    const confirmedPicks = await listConfirmedStartingPlayers(window);
+    const lineup = confirmedPicks
+        .filter((pick) => pick.userId === userId)
+        .map(({ fplPlayerId, isCaptain }) => ({ fplPlayerId, isCaptain }));
+    if (lineup.length !== 11 || lineup.filter(({ isCaptain }) => isCaptain).length !== 1) {
+        throw new Error("wager_lineup_not_confirmed");
+    }
+    return lineup;
+}
+
+function mapWagerRecord(id: string, value: Record<string, unknown>): WagerRecord {
+    return {
+        id,
+        kind: value.kind === "head_to_head" ? "head_to_head" : "pool",
+        period: value.period === "weekly" || value.period === "monthly"
+            ? value.period
+            : "head_to_head",
+        periodLabel: typeof value.periodLabel === "string" ? value.periodLabel : "",
+        stakeMinor: Number.isSafeInteger(value.stakeMinor) ? Number(value.stakeMinor) : 0,
+        status: value.status as WagerRecord["status"],
+        participantIds: Array.isArray(value.participantIds)
+            ? value.participantIds.filter((uid: unknown): uid is string => typeof uid === "string")
+            : [],
+        ...(Number.isSafeInteger(value.gameweek) ? { gameweek: Number(value.gameweek) } : {}),
+        ...(Array.isArray(value.gameweeks)
+            ? { gameweeks: value.gameweeks.filter((gameweek): gameweek is number => Number.isSafeInteger(gameweek)) }
+            : {}),
+        ...(typeof value.lockAt === "string" ? { lockAt: value.lockAt } : {}),
+        creatorUid: typeof value.creatorUid === "string" ? value.creatorUid : "",
+        creatorName: typeof value.creatorName === "string" ? value.creatorName : "Manager",
+        ...(typeof value.targetUid === "string" ? { targetUid: value.targetUid } : {}),
+        ...(typeof value.targetName === "string" ? { targetName: value.targetName } : {}),
+        createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+        ...(typeof value.result === "string" ? { result: value.result } : {}),
+    };
+}
+
+function summarizeWager(wager: WagerRecord) {
+    return {
+        id: wager.id,
+        kind: wager.kind,
+        period: wager.period,
+        periodLabel: wager.periodLabel,
+        stakeMinor: wager.stakeMinor,
+        status: wager.status,
+        participantsCount: wager.participantIds.length,
+        creatorName: wager.creatorName,
+        ...(wager.targetName ? { targetName: wager.targetName } : {}),
+        createdAt: wager.createdAt,
+        ...(wager.lockAt ? { lockAt: wager.lockAt } : {}),
+        ...(wager.result ? { result: wager.result } : {}),
+    };
+}
+
+function parseWagerStake(value: unknown): WagerStake {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("invalid_wager_stake");
+    }
+    const record = value as Record<string, unknown>;
+    if (!Number.isSafeInteger(record.amountMinor) || !Number.isSafeInteger(record.coinStake)
+        || !Number.isSafeInteger(record.earningsStakeMinor)) {
+        throw new Error("invalid_wager_stake");
+    }
+    const stake = {
+        amountMinor: Number(record.amountMinor),
+        coinStake: Number(record.coinStake),
+        earningsStakeMinor: Number(record.earningsStakeMinor),
+    };
+    if (stake.amountMinor <= 0 || stake.coinStake < 0 || stake.earningsStakeMinor < 0
+        || stake.coinStake + stake.earningsStakeMinor !== stake.amountMinor) {
+        throw new Error("invalid_wager_stake");
+    }
+    return stake;
+}
+
+async function getWagerParticipants(wagerId: string): Promise<WagerParticipantRecord[]> {
+    const db = getFirestoreDb();
+    const snapshot = await db.collection("fantasy_wagers").doc(wagerId)
+        .collection("participants").get();
+    return snapshot.docs.map((participant) => {
+        const data = participant.data();
+        const lineup = Array.isArray(data.lineup)
+            ? data.lineup.filter((pick: unknown): pick is ChallengeLineupPick =>
+                typeof pick === "object" && pick !== null
+                && Number.isSafeInteger((pick as Record<string, unknown>).fplPlayerId)
+                && typeof (pick as Record<string, unknown>).isCaptain === "boolean")
+                .map((pick) => ({
+                    fplPlayerId: Number(pick.fplPlayerId),
+                    isCaptain: pick.isCaptain,
+                }))
+            : undefined;
+        return {
+            uid: participant.id,
+            stake: parseWagerStake(data.stake),
+            ...(lineup ? { lineup } : {}),
+        };
+    });
+}
+
+function calculateWagerManagerScores(
+    picks: Array<{ userId: string; fplPlayerId: number; isCaptain: boolean }>,
+    pointsByPlayer: Map<number, number>,
+): Map<string, number> {
+    const lineups = new Map<string, ChallengeLineupPick[]>();
+    for (const pick of picks) {
+        const lineup = lineups.get(pick.userId) || [];
+        lineup.push({ fplPlayerId: pick.fplPlayerId, isCaptain: pick.isCaptain });
+        lineups.set(pick.userId, lineup);
+    }
+    const scores = new Map<string, number>();
+    for (const [userId, lineup] of lineups) {
+        if (lineup.length !== 11 || lineup.filter(({ isCaptain }) => isCaptain).length !== 1) continue;
+        scores.set(userId, calculateChallengeLineupPoints(lineup, pointsByPlayer));
+    }
+    return scores;
+}
+
+async function finalizeWager(input: {
+    wagerId: string;
+    allowedStatuses: WagerRecord["status"][];
+    status: "settled" | "cancelled";
+    refund: boolean;
+    payouts?: Map<string, number>;
+    enterpriseShareMinor?: number;
+    result: string;
+    scores?: Map<string, number>;
+    requireBeforeLock?: boolean;
+}): Promise<"finalized" | "already_final"> {
+    const db = getFirestoreDb();
+    const wagerRef = db.collection("fantasy_wagers").doc(input.wagerId);
+    const now = new Date().toISOString();
+    let result: "finalized" | "already_final" = "finalized";
+
+    await db.runTransaction(async (transaction) => {
+        const wagerSnapshot = await transaction.get(wagerRef);
+        if (!wagerSnapshot.exists) throw new Error("wager_not_found");
+        const wager = mapWagerRecord(input.wagerId, wagerSnapshot.data() || {});
+        if (wager.status === "settled" || wager.status === "cancelled") {
+            result = "already_final";
+            return;
+        }
+        if (!input.allowedStatuses.includes(wager.status)) {
+            throw new Error("wager_state_changed");
+        }
+        if (input.requireBeforeLock) {
+            const lockTime = Date.parse(wager.lockAt ?? "");
+            if (!Number.isFinite(lockTime) || Date.now() >= lockTime) {
+                throw new Error("wager_period_locked");
+            }
+        }
+
+        const participantSnapshot = await transaction.get(wagerRef.collection("participants"));
+        const participantDocs = participantSnapshot.docs;
+        if (participantDocs.length > MAX_WAGER_POOL_PARTICIPANTS) {
+            throw new Error("wager_pool_too_large_to_settle");
+        }
+        const participants = participantDocs.map((participant) => ({
+            reference: participant.ref,
+            uid: participant.id,
+            stake: parseWagerStake(participant.data().stake),
+        }));
+        const walletRefs = participants.map(({ uid }) =>
+            db.collection("users").doc(uid).collection("wallets").doc("primary"));
+        const ledgerRefs = participants.map(({ uid }) =>
+            db.collection("users").doc(uid).collection("ledger_entries")
+                .doc(wagerEntryId(input.wagerId, uid, "settlement")));
+        const [walletSnapshots, ledgerSnapshots] = await Promise.all([
+            Promise.all(walletRefs.map((reference) => transaction.get(reference))),
+            Promise.all(ledgerRefs.map((reference) => transaction.get(reference))),
+        ]);
+        const enterpriseShareMinor = input.enterpriseShareMinor ?? 0;
+        const platformEntryRef = enterpriseShareMinor > 0
+            ? db.collection("platform_ledger_entries").doc(`contest_${input.wagerId}`)
+            : null;
+        const platformEntrySnapshot = platformEntryRef
+            ? await transaction.get(platformEntryRef)
+            : null;
+        if (ledgerSnapshots.some((snapshot) => snapshot.exists)
+            || platformEntrySnapshot?.exists) {
+            throw new Error("wager_ledger_mismatch");
+        }
+
+        participants.forEach((participant, index) => {
+            const walletSnapshot = walletSnapshots[index];
+            if (!walletSnapshot.exists) throw new Error("wallet_not_found");
+            const wallet = walletSnapshot.data() || {};
+            const payoutMinor = input.payouts?.get(participant.uid) ?? 0;
+            const updatedWallet = input.refund
+                ? refundWagerStake(wallet, participant.stake)
+                : settleWagerStake(wallet, participant.stake, payoutMinor);
+            const entryType = input.refund ? "WAGER_REFUND" : "WAGER_SETTLEMENT";
+            transaction.set(walletRefs[index], {
+                ...updatedWallet,
+                updatedAt: now,
+            }, { merge: true });
+            transaction.create(ledgerRefs[index], {
+                type: entryType,
+                source: "fantasy_wager",
+                referenceId: input.wagerId,
+                amountMinor: input.refund ? participant.stake.amountMinor : payoutMinor,
+                wagerStakeMinor: participant.stake.amountMinor,
+                coinStake: participant.stake.coinStake,
+                earningsStakeMinor: participant.stake.earningsStakeMinor,
+                ...(input.scores?.has(participant.uid)
+                    ? { officialScore: input.scores.get(participant.uid) }
+                    : {}),
+                currency: typeof wallet.currency === "string" ? wallet.currency : "USD",
+                currencyExponent: Number.isInteger(wallet.currencyExponent) ? wallet.currencyExponent : 2,
+                createdAt: now,
+            });
+            transaction.update(participant.reference, {
+                outcome: input.refund ? "refunded" : payoutMinor > 0 ? "won" : "settled",
+                payoutMinor: input.refund ? participant.stake.amountMinor : payoutMinor,
+                ...(input.scores?.has(participant.uid)
+                    ? { officialScore: input.scores.get(participant.uid) }
+                    : {}),
+                settledAt: now,
+            });
+        });
+
+        if (platformEntryRef && enterpriseShareMinor > 0) {
+            transaction.create(platformEntryRef, {
+                type: "CONTEST_REVENUE",
+                source: "fantasy_wager_pool",
+                referenceId: input.wagerId,
+                amountMinor: enterpriseShareMinor,
+                currency: "USD",
+                currencyExponent: 2,
+                createdAt: now,
+            });
+        }
+        transaction.update(wagerRef, {
+            status: input.status,
+            result: input.result,
+            enterpriseShareMinor,
+            settledAt: now,
+            updatedAt: now,
+        });
+    });
+
+    return result;
+}
+
+async function settleWagerIfFinal(wager: WagerRecord): Promise<void> {
+    if (wager.kind === "head_to_head") {
+        if (wager.status !== "accepted" || !wager.gameweek) return;
+        const official = await getOfficialGameweekScores(wager.gameweek);
+        if (!official.isFinal) return;
+        const participants = await getWagerParticipants(wager.id);
+        if (participants.length !== 2 || participants.some(({ lineup }) => !lineup)) {
+            throw new Error("wager_lineup_snapshot_unavailable");
+        }
+        const scores = new Map(participants.map(({ uid, lineup }) => [
+            uid,
+            calculateChallengeLineupPoints(lineup || [], official.pointsByPlayer),
+        ]));
+        const [first, second] = participants;
+        const firstScore = scores.get(first.uid) ?? 0;
+        const secondScore = scores.get(second.uid) ?? 0;
+        if (firstScore === secondScore) {
+            await finalizeWager({
+                wagerId: wager.id,
+                allowedStatuses: ["accepted"],
+                status: "settled",
+                refund: true,
+                result: "refunded_tied_scores",
+                scores,
+            });
+            return;
+        }
+        const winnerUid = firstScore > secondScore ? first.uid : second.uid;
+        const grossPoolMinor = first.stake.amountMinor + second.stake.amountMinor;
+        if (!Number.isSafeInteger(grossPoolMinor)) throw new Error("wager_pool_overflow");
+        await finalizeWager({
+            wagerId: wager.id,
+            allowedStatuses: ["accepted"],
+            status: "settled",
+            refund: false,
+            payouts: new Map([[winnerUid, grossPoolMinor]]),
+            result: "settled_official_head_to_head",
+            scores,
+        });
+        return;
+    }
+
+    if (wager.kind !== "pool" || wager.status !== "open" || !wager.gameweeks?.length) return;
+    const participants = await getWagerParticipants(wager.id);
+    if (participants.length === 0) return;
+    if (participants.length > MAX_WAGER_POOL_PARTICIPANTS) {
+        throw new Error("wager_pool_too_large_to_settle");
+    }
+
+    const scoreSets: Array<Array<{ userId: string; weeklyPoints: number }>> = [];
+    for (const gameweek of wager.gameweeks) {
+        const official = await getOfficialGameweekScores(gameweek);
+        if (!official.isFinal) return;
+        const { window } = await getFantasyGameweekContext(gameweek);
+        const picks = await listConfirmedStartingPlayers(window);
+        const scores = calculateWagerManagerScores(picks, official.pointsByPlayer);
+        scoreSets.push(participants.map(({ uid }) => ({
+            userId: uid,
+            weeklyPoints: scores.get(uid) ?? 0,
+        })));
+    }
+    const rankings = rankMonthlyManagerScores(scoreSets);
+    const scoresByUser = new Map(rankings.map(({ userId, totalPoints }) => [userId, totalPoints]));
+    const outcome = settleContestWagerPool(participants.map(({ uid, stake }) => ({
+        uid,
+        score: scoresByUser.get(uid) ?? 0,
+        stakeMinor: stake.amountMinor,
+    })));
+    await finalizeWager({
+        wagerId: wager.id,
+        allowedStatuses: ["open"],
+        status: "settled",
+        refund: outcome.refund,
+        payouts: outcome.payouts,
+        enterpriseShareMinor: outcome.enterpriseShareMinor,
+        result: outcome.result,
+        scores: new Map(participants.map(({ uid }) => [uid, scoresByUser.get(uid) ?? 0])),
+    });
+}
+
+function startWagerSettlementWorker(): void {
+    let running = false;
+    const run = async () => {
+        if (running) return;
+        running = true;
+        try {
+            const db = getFirestoreDb();
+            for (const status of ["open", "accepted"] as const) {
+                let cursorId: string | undefined;
+                let pageSize = 0;
+                do {
+                    let query = db.collection("fantasy_wagers")
+                        .where("status", "==", status)
+                        .orderBy(FieldPath.documentId())
+                        .limit(100);
+                    if (cursorId) query = query.startAfter(cursorId);
+                    const snapshot = await query.get();
+                    pageSize = snapshot.size;
+                    if (snapshot.empty) break;
+                    cursorId = snapshot.docs[snapshot.docs.length - 1].id;
+                    for (const document of snapshot.docs) {
+                        try {
+                            await settleWagerIfFinal(mapWagerRecord(document.id, document.data()));
+                        } catch (error) {
+                            console.error(`Wager settlement check failed for ${document.id}:`, error);
+                        }
+                    }
+                } while (pageSize === 100);
+            }
+        } catch (error) {
+            console.error("Wager settlement worker pass failed:", error);
+        } finally {
+            running = false;
+        }
+    };
+
+    const timer = setInterval(() => void run(), WAGER_SETTLEMENT_INTERVAL_MS);
+    timer.unref();
+    void run();
+    console.info(`Wager settlement worker started; polling every ${WAGER_SETTLEMENT_INTERVAL_MS}ms.`);
+}
 
 function getSquadPlayerError(error: unknown): string {
     return error instanceof Error ? error.message : "";
@@ -1040,6 +1512,10 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
                 referenceId: typeof data.referenceId === 'string' ? data.referenceId : null,
                 amountMinor: Number.isSafeInteger(data.amountMinor) ? data.amountMinor : 0,
                 coinsConverted: Number.isSafeInteger(data.coinsConverted) ? data.coinsConverted : null,
+                coinStake: Number.isSafeInteger(data.coinStake) ? data.coinStake : null,
+                earningsStakeMinor: Number.isSafeInteger(data.earningsStakeMinor) ? data.earningsStakeMinor : null,
+                wagerStakeMinor: Number.isSafeInteger(data.wagerStakeMinor) ? data.wagerStakeMinor : null,
+                officialScore: Number.isSafeInteger(data.officialScore) ? data.officialScore : null,
                 currency: typeof data.currency === 'string' ? data.currency : 'USD',
                 currencyExponent: Number.isInteger(data.currencyExponent) ? data.currencyExponent : 2,
                 createdAt: typeof data.createdAt === 'string' ? data.createdAt : null,
@@ -1123,8 +1599,7 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
             ]);
             const wallet = walletSnapshot.data() || {};
             if (ledgerSnapshot.exists) {
-                const recordedAction = ledgerSnapshot.data()?.actionType;
-                if (recordedAction !== parsed.data.actionType) {
+                if (ledgerSnapshot.data()?.actionType !== parsed.data.actionType) {
                     throw new Error('activity_event_id_conflict');
                 }
                 result = { coins: Number(wallet.coins ?? 0), alreadyProcessed: true };
@@ -1137,6 +1612,7 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
 
             const creditedWallet = creditFundedCoins(wallet, NATIVE_ACTIVITY_COINS_PER_EVENT);
             const now = new Date().toISOString();
+            const coins = Number(creditedWallet.coins);
             transaction.set(walletRef, {
                 ...creditedWallet,
                 currency: 'USD',
@@ -1159,13 +1635,16 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
                 currencyExponent: 2,
                 createdAt: now,
             });
-            result = {
-                coins: Number(creditedWallet.coins),
-                alreadyProcessed: false,
-            };
+            result = { coins, alreadyProcessed: false };
         });
 
         if (!result) throw new Error('native_activity_credit_unavailable');
+        reportPulse(
+            result.alreadyProcessed ? 'UNCHANGED' : 'COMMITTED',
+            parsed.data.actionType,
+            `${result.alreadyProcessed ? 0 : NATIVE_ACTIVITY_COINS_PER_EVENT} coin(s)`,
+            result.alreadyProcessed ? 'DUPLICATE_EVENT' : 'NATIVE_ACTIVITY_CREDIT',
+        );
         return res.status(200).json({
             success: true,
             activity: {
@@ -1187,6 +1666,7 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
         return respondWithFirestoreError(res, err, 'Failed to credit app activity');
     }
 });
+
 app.get('/api/fantasy/me/engagement', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
@@ -2141,6 +2621,491 @@ app.get('/api/fantasy/competitions/standings', async (req: Request, res: Respons
     }
 });
 
+app.get("/api/fantasy/wagers", async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    res.setHeader("Cache-Control", "private, no-store");
+
+    try {
+        const db = getFirestoreDb();
+        const [weeklySetup, monthlySetup, mySnapshot, incomingSnapshot] = await Promise.all([
+            getWagerPoolSetup("weekly"),
+            getWagerPoolSetup("monthly"),
+            db.collection("fantasy_wagers").where("participantIds", "array-contains", userId).limit(50).get(),
+            db.collection("fantasy_wagers").where("targetUid", "==", userId).limit(50).get(),
+        ]);
+        const wagerIds = new Set([
+            ...mySnapshot.docs.map(({ id }) => id),
+            ...incomingSnapshot.docs.map(({ id }) => id),
+            ...(weeklySetup ? [weeklySetup.id] : []),
+            ...(monthlySetup ? [monthlySetup.id] : []),
+        ]);
+        const wagerSnapshots = await Promise.all(
+            [...wagerIds].map((id) => db.collection("fantasy_wagers").doc(id).get()),
+        );
+        for (const snapshot of wagerSnapshots) {
+            if (!snapshot.exists) continue;
+            await settleWagerIfFinal(mapWagerRecord(snapshot.id, snapshot.data() || {}));
+        }
+
+        const refreshedSnapshots = await Promise.all(
+            [...wagerIds].map((id) => db.collection("fantasy_wagers").doc(id).get()),
+        );
+        const wagers = new Map<string, WagerRecord>();
+        for (const snapshot of refreshedSnapshots) {
+            if (snapshot.exists) wagers.set(snapshot.id, mapWagerRecord(snapshot.id, snapshot.data() || {}));
+        }
+        const renderPool = (setup: WagerPoolSetup | null) => {
+            if (!setup) return null;
+            const wager = wagers.get(setup.id);
+            return {
+                period: setup.period,
+                periodKey: setup.periodKey,
+                periodLabel: setup.periodLabel,
+                id: setup.id,
+                stakeMinor: wager?.stakeMinor ?? null,
+                status: wager?.status ?? "open",
+                participantsCount: wager?.participantIds.length ?? 0,
+                joined: wager?.participantIds.includes(userId) ?? false,
+                lockAt: setup.lockAt,
+                acceptsEntries: Date.now() < Date.parse(setup.lockAt)
+                    && (!wager || wager.status === "open")
+                    && (wager?.participantIds.length ?? 0) < MAX_WAGER_POOL_PARTICIPANTS,
+            };
+        };
+        const myWagers = [...wagers.values()]
+            .filter((wager) => wager.participantIds.includes(userId))
+            .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+            .map((wager) => ({
+                ...summarizeWager(wager),
+                canCancel: wager.kind === "pool"
+                    ? wager.creatorUid === userId && wager.status === "open"
+                    : wager.participantIds.includes(userId)
+                        && (wager.status === "pending" || wager.status === "accepted"),
+            }));
+        const incoming = [...wagers.values()]
+            .filter((wager) => wager.kind === "head_to_head"
+                && wager.targetUid === userId && wager.status === "pending")
+            .map(summarizeWager);
+
+        return res.status(200).json({
+            success: true,
+            weeklyPool: renderPool(weeklySetup),
+            monthlyPool: renderPool(monthlySetup),
+            myWagers,
+            incoming,
+        });
+    } catch (err) {
+        console.error("/api/fantasy/wagers GET error:", err);
+        return respondWithFirestoreError(res, err, "Failed to fetch wagers");
+    }
+});
+
+app.post("/api/fantasy/wagers/pools/:period/join", async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = wagerStakeSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ success: false, error: "invalid_wager_stake" });
+    if (req.params.period !== "weekly" && req.params.period !== "monthly") {
+        return res.status(400).json({ success: false, error: "invalid_wager_period" });
+    }
+
+    try {
+        const period = req.params.period as WagerPeriod;
+        const setup = await getWagerPoolSetup(period);
+        if (!setup) return res.status(409).json({ success: false, error: "wager_period_unavailable" });
+        if (Date.now() >= Date.parse(setup.lockAt)) {
+            return res.status(409).json({ success: false, error: "wager_period_locked" });
+        }
+        const gameweek = setup.gameweek ?? setup.gameweeks[0];
+        await loadWagerLineup(userId, gameweek);
+
+        const db = getFirestoreDb();
+        const wagerRef = db.collection("fantasy_wagers").doc(setup.id);
+        const participantRef = wagerRef.collection("participants").doc(userId);
+        const walletRef = db.collection("users").doc(userId).collection("wallets").doc("primary");
+        const stakeEntryRef = db.collection("users").doc(userId).collection("ledger_entries")
+            .doc(wagerEntryId(setup.id, userId, "stake"));
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const creatorName = typeof claims?.name === "string" && claims.name.trim()
+            ? claims.name.trim().slice(0, 64)
+            : "Manager";
+        const now = new Date().toISOString();
+        let alreadyJoined = false;
+
+        await db.runTransaction(async (transaction) => {
+            if (Date.now() >= Date.parse(setup.lockAt)) throw new Error("wager_period_locked");
+            const [wagerSnapshot, participantSnapshot, walletSnapshot, entrySnapshot] = await Promise.all([
+                transaction.get(wagerRef),
+                transaction.get(participantRef),
+                transaction.get(walletRef),
+                transaction.get(stakeEntryRef),
+            ]);
+            if (participantSnapshot.exists) {
+                const priorStake = parseWagerStake(participantSnapshot.data()?.stake);
+                if (priorStake.amountMinor !== parsed.data.stakeMinor) throw new Error("wager_stake_mismatch");
+                alreadyJoined = true;
+                return;
+            }
+            if (entrySnapshot.exists) throw new Error("wager_ledger_mismatch");
+            if (wagerSnapshot.exists) {
+                const wager = mapWagerRecord(setup.id, wagerSnapshot.data() || {});
+                if (wager.kind !== "pool" || wager.period !== period) throw new Error("wager_period_mismatch");
+                if (wager.status !== "open") throw new Error("wager_not_open");
+                if (wager.stakeMinor !== parsed.data.stakeMinor) throw new Error("wager_stake_mismatch");
+                if (wager.participantIds.length >= MAX_WAGER_POOL_PARTICIPANTS) {
+                    throw new Error("wager_pool_full");
+                }
+            }
+            if (!walletSnapshot.exists) throw new Error("wallet_not_found");
+
+            const wallet = walletSnapshot.data() || {};
+            const reserved = reserveWagerStake(wallet, parsed.data.stakeMinor);
+            const participantIds = wagerSnapshot.exists
+                ? mapWagerRecord(setup.id, wagerSnapshot.data() || {}).participantIds
+                : [];
+            participantIds.push(userId);
+            transaction.set(walletRef, { ...reserved.wallet, updatedAt: now }, { merge: true });
+            transaction.create(stakeEntryRef, {
+                type: "WAGER_STAKE_DEBIT",
+                source: "fantasy_wager",
+                referenceId: setup.id,
+                amountMinor: parsed.data.stakeMinor,
+                coinStake: reserved.stake.coinStake,
+                earningsStakeMinor: reserved.stake.earningsStakeMinor,
+                currency: typeof wallet.currency === "string" ? wallet.currency : "USD",
+                currencyExponent: Number.isInteger(wallet.currencyExponent) ? wallet.currencyExponent : 2,
+                createdAt: now,
+            });
+            transaction.create(participantRef, {
+                uid: userId,
+                stake: reserved.stake,
+                joinedAt: now,
+            });
+            if (!wagerSnapshot.exists) {
+                transaction.create(wagerRef, {
+                    id: setup.id,
+                    kind: "pool",
+                    period,
+                    periodKey: setup.periodKey,
+                    periodLabel: setup.periodLabel,
+                    stakeMinor: parsed.data.stakeMinor,
+                    status: "open",
+                    participantIds,
+                    ...(setup.gameweek ? { gameweek: setup.gameweek } : {}),
+                    gameweeks: setup.gameweeks,
+                    lockAt: setup.lockAt,
+                    creatorUid: userId,
+                    creatorName,
+                    createdAt: now,
+                    updatedAt: now,
+                });
+            } else {
+                transaction.update(wagerRef, { participantIds, updatedAt: now });
+            }
+        });
+
+        return res.status(alreadyJoined ? 200 : 201).json({
+            success: true,
+            wagerId: setup.id,
+            alreadyJoined,
+        });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        const conflict = [
+            "wager_period_locked",
+            "wager_stake_mismatch",
+            "wager_period_mismatch",
+            "wager_not_open",
+            "wager_pool_full",
+            "wager_ledger_mismatch",
+            "insufficient_coin_balance",
+            "invalid_funded_coin_balance",
+            "insufficient_available_earnings",
+            "wallet_not_found",
+            "wager_lineup_not_confirmed",
+        ];
+        if (conflict.includes(message)) {
+            return res.status(message === "wager_lineup_not_confirmed" ? 409 : 409)
+                .json({ success: false, error: message });
+        }
+        console.error("/api/fantasy/wagers/pools/:period/join POST error:", err);
+        return respondWithFirestoreError(res, err, "Failed to join wager pool");
+    }
+});
+
+app.post("/api/fantasy/wagers/head-to-head", async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = headToHeadWagerSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ success: false, error: "invalid_head_to_head_wager" });
+    if (parsed.data.opponentId === userId) {
+        return res.status(400).json({ success: false, error: "cannot_wager_against_self" });
+    }
+
+    try {
+        if (!await isFantasyManager(parsed.data.opponentId)) {
+            return res.status(404).json({ success: false, error: "opponent_not_found" });
+        }
+        const event = await getChallengeGameweek();
+        const context = await getFantasyGameweekContext(event.id);
+        if (Date.now() >= Date.parse(context.window.deadline)) {
+            return res.status(409).json({ success: false, error: "wager_period_locked" });
+        }
+        const lineup = await loadWagerLineup(userId, event.id);
+        const names = await getFantasyUserDisplayNames([parsed.data.opponentId]);
+        const claims = res.locals.firebaseUser as { name?: unknown } | undefined;
+        const creatorName = typeof claims?.name === "string" && claims.name.trim()
+            ? claims.name.trim().slice(0, 64)
+            : "Manager";
+        const targetName = names.get(parsed.data.opponentId) || "Manager";
+        const wagerId = `h2h_${createHash("sha256")
+            .update(`${userId}:${parsed.data.idempotencyKey}`).digest("hex").slice(0, 40)}`;
+        const db = getFirestoreDb();
+        const wagerRef = db.collection("fantasy_wagers").doc(wagerId);
+        const participantRef = wagerRef.collection("participants").doc(userId);
+        const walletRef = db.collection("users").doc(userId).collection("wallets").doc("primary");
+        const stakeEntryRef = db.collection("users").doc(userId).collection("ledger_entries")
+            .doc(wagerEntryId(wagerId, userId, "stake"));
+        const now = new Date().toISOString();
+        let alreadyCreated = false;
+
+        await db.runTransaction(async (transaction) => {
+            if (Date.now() >= Date.parse(context.window.deadline)) throw new Error("wager_period_locked");
+            const [wagerSnapshot, participantSnapshot, walletSnapshot, entrySnapshot] = await Promise.all([
+                transaction.get(wagerRef),
+                transaction.get(participantRef),
+                transaction.get(walletRef),
+                transaction.get(stakeEntryRef),
+            ]);
+            if (wagerSnapshot.exists) {
+                const prior = mapWagerRecord(wagerId, wagerSnapshot.data() || {});
+                if (prior.creatorUid !== userId || prior.targetUid !== parsed.data.opponentId
+                    || prior.stakeMinor !== parsed.data.stakeMinor) {
+                    throw new Error("wager_idempotency_key_reused");
+                }
+                alreadyCreated = true;
+                return;
+            }
+            if (participantSnapshot.exists || entrySnapshot.exists) throw new Error("wager_ledger_mismatch");
+            if (!walletSnapshot.exists) throw new Error("wallet_not_found");
+
+            const wallet = walletSnapshot.data() || {};
+            const reserved = reserveWagerStake(wallet, parsed.data.stakeMinor);
+            transaction.set(walletRef, { ...reserved.wallet, updatedAt: now }, { merge: true });
+            transaction.create(stakeEntryRef, {
+                type: "WAGER_STAKE_DEBIT",
+                source: "fantasy_wager",
+                referenceId: wagerId,
+                amountMinor: parsed.data.stakeMinor,
+                coinStake: reserved.stake.coinStake,
+                earningsStakeMinor: reserved.stake.earningsStakeMinor,
+                currency: typeof wallet.currency === "string" ? wallet.currency : "USD",
+                currencyExponent: Number.isInteger(wallet.currencyExponent) ? wallet.currencyExponent : 2,
+                createdAt: now,
+            });
+            transaction.create(participantRef, {
+                uid: userId,
+                stake: reserved.stake,
+                lineup,
+                joinedAt: now,
+            });
+            transaction.create(wagerRef, {
+                id: wagerId,
+                kind: "head_to_head",
+                period: "head_to_head",
+                periodLabel: event.name,
+                gameweek: event.id,
+                stakeMinor: parsed.data.stakeMinor,
+                status: "pending",
+                participantIds: [userId],
+                lockAt: context.window.deadline,
+                creatorUid: userId,
+                creatorName,
+                targetUid: parsed.data.opponentId,
+                targetName,
+                createdAt: now,
+                updatedAt: now,
+            });
+        });
+
+        return res.status(alreadyCreated ? 200 : 201).json({
+            success: true,
+            wagerId,
+            alreadyCreated,
+        });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        if ([
+            "wager_period_locked",
+            "wager_lineup_not_confirmed",
+            "wager_idempotency_key_reused",
+            "wager_ledger_mismatch",
+            "wallet_not_found",
+            "insufficient_coin_balance",
+            "invalid_funded_coin_balance",
+            "insufficient_available_earnings",
+        ].includes(message)) {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error("/api/fantasy/wagers/head-to-head POST error:", err);
+        return respondWithFirestoreError(res, err, "Failed to create head-to-head wager");
+    }
+});
+
+app.post("/api/fantasy/wagers/:wagerId/respond", async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+    const parsed = wagerResponseSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ success: false, error: "invalid_wager_response" });
+
+    try {
+        const db = getFirestoreDb();
+        const wagerRef = db.collection("fantasy_wagers").doc(req.params.wagerId);
+        const wagerSnapshot = await wagerRef.get();
+        if (!wagerSnapshot.exists) return res.status(404).json({ success: false, error: "wager_not_found" });
+        const wager = mapWagerRecord(req.params.wagerId, wagerSnapshot.data() || {});
+        if (wager.kind !== "head_to_head" || wager.targetUid !== userId) {
+            return res.status(403).json({ success: false, error: "wager_response_forbidden" });
+        }
+        if (wager.status !== "pending") {
+            return res.status(409).json({ success: false, error: "wager_already_resolved" });
+        }
+        if (parsed.data.decision === "declined") {
+            await finalizeWager({
+                wagerId: wager.id,
+                allowedStatuses: ["pending"],
+                status: "cancelled",
+                refund: true,
+                result: "declined_refunded",
+            });
+            return res.status(200).json({ success: true, status: "declined" });
+        }
+
+        if (!wager.gameweek || !wager.lockAt || Date.now() >= Date.parse(wager.lockAt)) {
+            return res.status(409).json({ success: false, error: "wager_period_locked" });
+        }
+        const lineup = await loadWagerLineup(userId, wager.gameweek);
+        const participantRef = wagerRef.collection("participants").doc(userId);
+        const challengerRef = wagerRef.collection("participants").doc(wager.creatorUid);
+        const walletRef = db.collection("users").doc(userId).collection("wallets").doc("primary");
+        const stakeEntryRef = db.collection("users").doc(userId).collection("ledger_entries")
+            .doc(wagerEntryId(wager.id, userId, "stake"));
+        const now = new Date().toISOString();
+
+        await db.runTransaction(async (transaction) => {
+            if (Date.now() >= Date.parse(wager.lockAt || "")) throw new Error("wager_period_locked");
+            const [currentWagerSnapshot, participantSnapshot, challengerSnapshot, walletSnapshot, entrySnapshot] =
+                await Promise.all([
+                    transaction.get(wagerRef),
+                    transaction.get(participantRef),
+                    transaction.get(challengerRef),
+                    transaction.get(walletRef),
+                    transaction.get(stakeEntryRef),
+                ]);
+            if (!currentWagerSnapshot.exists) throw new Error("wager_not_found");
+            const currentWager = mapWagerRecord(wager.id, currentWagerSnapshot.data() || {});
+            if (currentWager.targetUid !== userId) throw new Error("wager_response_forbidden");
+            if (currentWager.status !== "pending") throw new Error("wager_already_resolved");
+            if (participantSnapshot.exists || entrySnapshot.exists) throw new Error("wager_ledger_mismatch");
+            if (!challengerSnapshot.exists || !walletSnapshot.exists) throw new Error("wager_data_unavailable");
+
+            const wallet = walletSnapshot.data() || {};
+            const reserved = reserveWagerStake(wallet, currentWager.stakeMinor);
+            const participantIds = [...currentWager.participantIds, userId];
+            transaction.set(walletRef, { ...reserved.wallet, updatedAt: now }, { merge: true });
+            transaction.create(stakeEntryRef, {
+                type: "WAGER_STAKE_DEBIT",
+                source: "fantasy_wager",
+                referenceId: wager.id,
+                amountMinor: currentWager.stakeMinor,
+                coinStake: reserved.stake.coinStake,
+                earningsStakeMinor: reserved.stake.earningsStakeMinor,
+                currency: typeof wallet.currency === "string" ? wallet.currency : "USD",
+                currencyExponent: Number.isInteger(wallet.currencyExponent) ? wallet.currencyExponent : 2,
+                createdAt: now,
+            });
+            transaction.create(participantRef, {
+                uid: userId,
+                stake: reserved.stake,
+                lineup,
+                joinedAt: now,
+            });
+            transaction.update(wagerRef, {
+                status: "accepted",
+                participantIds,
+                acceptedAt: now,
+                updatedAt: now,
+            });
+        });
+        return res.status(200).json({ success: true, status: "accepted" });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        if ([
+            "wager_period_locked",
+            "wager_lineup_not_confirmed",
+            "wager_already_resolved",
+            "wager_response_forbidden",
+            "wager_ledger_mismatch",
+            "wager_data_unavailable",
+            "wallet_not_found",
+            "insufficient_coin_balance",
+            "invalid_funded_coin_balance",
+            "insufficient_available_earnings",
+        ].includes(message)) {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error("/api/fantasy/wagers/:wagerId/respond POST error:", err);
+        return respondWithFirestoreError(res, err, "Failed to respond to wager");
+    }
+});
+
+app.post("/api/fantasy/wagers/:wagerId/cancel", async (req: Request, res: Response) => {
+    const userId = await requireFirebaseUser(req, res);
+    if (!userId) return;
+
+    try {
+        const db = getFirestoreDb();
+        const wagerSnapshot = await db.collection("fantasy_wagers").doc(req.params.wagerId).get();
+        if (!wagerSnapshot.exists) return res.status(404).json({ success: false, error: "wager_not_found" });
+        const wager = mapWagerRecord(req.params.wagerId, wagerSnapshot.data() || {});
+        const canCancel = wager.kind === "pool"
+            ? wager.creatorUid === userId
+            : wager.participantIds.includes(userId);
+        if (!canCancel) return res.status(403).json({ success: false, error: "wager_cancel_forbidden" });
+        const allowedStatuses: WagerRecord["status"][] = wager.kind === "pool"
+            ? ["open"]
+            : wager.status === "pending" ? ["pending"] : ["accepted"];
+        if (!allowedStatuses.includes(wager.status)) {
+            return res.status(409).json({ success: false, error: "wager_not_cancellable" });
+        }
+        if (wager.lockAt && Date.now() >= Date.parse(wager.lockAt)) {
+            return res.status(409).json({ success: false, error: "wager_period_locked" });
+        }
+        await finalizeWager({
+            wagerId: wager.id,
+            allowedStatuses: [...allowedStatuses],
+            status: "cancelled",
+            refund: true,
+            result: "cancelled_by_creator",
+            requireBeforeLock: true,
+        });
+        return res.status(200).json({ success: true, status: "cancelled" });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        if ([
+            "wager_state_changed",
+            "wager_period_locked",
+            "insufficient_wager_escrow",
+            "wallet_not_found",
+        ].includes(message)) {
+            return res.status(409).json({ success: false, error: message });
+        }
+        console.error("/api/fantasy/wagers/:wagerId/cancel POST error:", err);
+        return respondWithFirestoreError(res, err, "Failed to cancel wager");
+    }
+});
+
 app.get('/api/fantasy/history', async (req: Request, res: Response) => {
     const userId = await requireFirebaseUser(req, res);
     if (!userId) return;
@@ -2677,10 +3642,11 @@ function isFirestoreAvailabilityIssue(message: string): boolean {
 export default app;
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-    app.listen(port, () => {
+    app.listen(port, host, () => {
         console.log(`Express server listening on http://localhost:${port}`);
         startWithdrawalQueueReconciler();
         startEngagementSettlementWorker(port);
+        startWagerSettlementWorker();
         try {
             const routes: string[] = [];
             app._router.stack.forEach((layer: any) => {

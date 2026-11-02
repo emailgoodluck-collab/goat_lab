@@ -11,6 +11,7 @@ import {
   createFantasyGameweekContext,
   selectFantasyMonthGameweeks,
   selectRecentCompletedGameweeks,
+  getOfficialGameweekScores,
 } from "../dist/fantasy-scoring.js";
 
 test("scores confirmed starters using official points and doubles the captain", () => {
@@ -184,4 +185,36 @@ test("rejects a historical import when fewer than the requested completed weeks 
     ], 5),
     /only 1 are available/,
   );
+});
+
+test("waits for official FPL data checks before treating a finished gameweek as final", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("bootstrap-static")) {
+      return {
+        ok: true,
+        json: async () => ({
+          events: [
+            { id: 901, name: "Gameweek 901", is_current: false, finished: true, data_checked: false },
+            { id: 902, name: "Gameweek 902", is_current: false, finished: true, data_checked: true },
+          ],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({ elements: [{ id: 1, stats: { total_points: 0 } }] }),
+    };
+  };
+  try {
+    const [provisional, final] = await Promise.all([
+      getOfficialGameweekScores(901),
+      getOfficialGameweekScores(902),
+    ]);
+    assert.equal(provisional.isFinal, false);
+    assert.equal(final.isFinal, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

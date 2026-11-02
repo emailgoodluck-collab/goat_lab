@@ -28,6 +28,12 @@ export interface LedgerEntry {
     createdAt: string;
 }
 
+export interface WagerStake {
+    amountMinor: number;
+    coinStake: number;
+    earningsStakeMinor: number;
+}
+
 export const MIN_WITHDRAWAL_MINOR_UNITS = 300;
 export const NATIVE_ACTIVITY_COINS_PER_EVENT = 1;
 const CONTEST_POOL_SHARES = [
@@ -43,6 +49,13 @@ export interface ContestPoolAllocation {
     secondPlaceMinor: number;
     thirdPlaceMinor: number;
     enterpriseShareMinor: number;
+}
+
+export interface ContestWagerPoolOutcome {
+    refund: boolean;
+    payouts: Map<string, number>;
+    enterpriseShareMinor: number;
+    result: string;
 }
 
 export function allocateContestGrossPool(grossPoolMinor: number): ContestPoolAllocation {
@@ -82,6 +95,41 @@ export function allocateContestGrossPool(grossPoolMinor: number): ContestPoolAll
         secondPlaceMinor: Number(shares[1].amount),
         thirdPlaceMinor: Number(shares[2].amount),
         enterpriseShareMinor: Number(shares[3].amount),
+    };
+}
+
+export function settleContestWagerPool(
+    participants: Array<{ uid: string; score: number; stakeMinor: number }>,
+): ContestWagerPoolOutcome {
+    const payouts = new Map<string, number>();
+    if (participants.length < 3) {
+        return { refund: true, payouts, enterpriseShareMinor: 0, result: "refunded_insufficient_entries" };
+    }
+    const stakeMinor = participants[0].stakeMinor;
+    if (!Number.isSafeInteger(stakeMinor) || stakeMinor <= 0
+        || participants.some(({ uid, score, stakeMinor: stake }) =>
+            !uid || !Number.isSafeInteger(score) || stake !== stakeMinor)) {
+        throw new Error("invalid_contest_wager_pool");
+    }
+    const grossPoolMinor = stakeMinor * participants.length;
+    if (!Number.isSafeInteger(grossPoolMinor)) throw new Error("invalid_contest_pool");
+    const ordered = [...participants].sort((left, right) =>
+        right.score - left.score || left.uid.localeCompare(right.uid));
+    if (ordered[0].score === ordered[1].score
+        || ordered[1].score === ordered[2].score
+        || ordered[2].score === ordered[3]?.score) {
+        return { refund: true, payouts, enterpriseShareMinor: 0, result: "refunded_tied_standings" };
+    }
+
+    const allocation = allocateContestGrossPool(grossPoolMinor);
+    payouts.set(ordered[0].uid, allocation.firstPlaceMinor);
+    payouts.set(ordered[1].uid, allocation.secondPlaceMinor);
+    payouts.set(ordered[2].uid, allocation.thirdPlaceMinor);
+    return {
+        refund: false,
+        payouts,
+        enterpriseShareMinor: allocation.enterpriseShareMinor,
+        result: "settled_official_standings",
     };
 }
 
@@ -197,6 +245,7 @@ export function creditFundedCoins(wallet: FundedCoinWallet, amountMinor: number)
 export function creditNativeActivityCoin(wallet: FundedCoinWallet): FundedCoinWallet {
     return creditFundedCoins(wallet, NATIVE_ACTIVITY_COINS_PER_EVENT);
 }
+
 export function convertFundedCoins(
     wallet: FundedCoinWallet,
     amountCoins: number,
@@ -235,6 +284,116 @@ export function convertFundedCoins(
         },
         amountMinor: convertGameCreditsToUsdMinor(amountCoins),
     };
+}
+
+export function reserveWagerStake(
+    wallet: FundedCoinWallet,
+    amountMinor: number,
+): { wallet: FundedCoinWallet; stake: WagerStake } {
+    validateAmount(amountMinor);
+    const coins = wallet.coins ?? 0;
+    const fundedCoins = wallet.fundedCoins ?? 0;
+    if (!Number.isSafeInteger(coins) || coins < 0) throw new Error("invalid_coin_balance");
+    if (!Number.isSafeInteger(fundedCoins) || fundedCoins < 0) {
+        throw new Error("invalid_funded_coin_balance");
+    }
+
+    const ledger = parseEarningsLedger({
+        availableEarningsMinor: wallet.availableEarningsMinor ?? 0,
+        lockedEarningsMinor: wallet.lockedEarningsMinor ?? 0,
+        escrowedWagersMinor: wallet.escrowedWagersMinor ?? 0,
+        pendingWithdrawalMinor: wallet.pendingWithdrawalMinor ?? 0,
+        paidOutMinor: wallet.paidOutMinor ?? 0,
+        currency: wallet.currency ?? "USD",
+        currencyExponent: wallet.currencyExponent ?? 2,
+    });
+    const coinStake = Math.min(fundedCoins, amountMinor);
+    const earningsStakeMinor = amountMinor - coinStake;
+    if (coins < coinStake) throw new Error("insufficient_coin_balance");
+    if (ledger.availableEarningsMinor < earningsStakeMinor) {
+        throw new Error("insufficient_available_earnings");
+    }
+
+    return {
+        wallet: {
+            ...wallet,
+            coins: coins - coinStake,
+            fundedCoins: fundedCoins - coinStake,
+            ...ledger,
+            availableEarningsMinor: ledger.availableEarningsMinor - earningsStakeMinor,
+            escrowedWagersMinor: addMinorUnits(ledger.escrowedWagersMinor, amountMinor),
+        },
+        stake: { amountMinor, coinStake, earningsStakeMinor },
+    };
+}
+
+export function refundWagerStake(wallet: FundedCoinWallet, stake: WagerStake): FundedCoinWallet {
+    validateWagerStake(stake);
+    const coins = wallet.coins ?? 0;
+    const fundedCoins = wallet.fundedCoins ?? 0;
+    if (!Number.isSafeInteger(coins) || coins < 0) throw new Error("invalid_coin_balance");
+    if (!Number.isSafeInteger(fundedCoins) || fundedCoins < 0) {
+        throw new Error("invalid_funded_coin_balance");
+    }
+    const ledger = parseEarningsLedger({
+        availableEarningsMinor: wallet.availableEarningsMinor ?? 0,
+        lockedEarningsMinor: wallet.lockedEarningsMinor ?? 0,
+        escrowedWagersMinor: wallet.escrowedWagersMinor ?? 0,
+        pendingWithdrawalMinor: wallet.pendingWithdrawalMinor ?? 0,
+        paidOutMinor: wallet.paidOutMinor ?? 0,
+        currency: wallet.currency ?? "USD",
+        currencyExponent: wallet.currencyExponent ?? 2,
+    });
+    if (ledger.escrowedWagersMinor < stake.amountMinor) {
+        throw new Error("insufficient_wager_escrow");
+    }
+
+    return {
+        ...wallet,
+        coins: addMinorUnits(coins, stake.coinStake),
+        fundedCoins: addMinorUnits(fundedCoins, stake.coinStake),
+        ...ledger,
+        availableEarningsMinor: addMinorUnits(ledger.availableEarningsMinor, stake.earningsStakeMinor),
+        escrowedWagersMinor: ledger.escrowedWagersMinor - stake.amountMinor,
+    };
+}
+
+export function settleWagerStake(
+    wallet: FundedCoinWallet,
+    stake: WagerStake,
+    payoutMinor: number,
+): FundedCoinWallet {
+    validateWagerStake(stake);
+    if (!Number.isSafeInteger(payoutMinor) || payoutMinor < 0) {
+        throw new Error("invalid_wager_payout");
+    }
+    const ledger = parseEarningsLedger({
+        availableEarningsMinor: wallet.availableEarningsMinor ?? 0,
+        lockedEarningsMinor: wallet.lockedEarningsMinor ?? 0,
+        escrowedWagersMinor: wallet.escrowedWagersMinor ?? 0,
+        pendingWithdrawalMinor: wallet.pendingWithdrawalMinor ?? 0,
+        paidOutMinor: wallet.paidOutMinor ?? 0,
+        currency: wallet.currency ?? "USD",
+        currencyExponent: wallet.currencyExponent ?? 2,
+    });
+    if (ledger.escrowedWagersMinor < stake.amountMinor) {
+        throw new Error("insufficient_wager_escrow");
+    }
+    return {
+        ...wallet,
+        ...ledger,
+        availableEarningsMinor: addMinorUnits(ledger.availableEarningsMinor, payoutMinor),
+        escrowedWagersMinor: ledger.escrowedWagersMinor - stake.amountMinor,
+    };
+}
+
+function validateWagerStake(stake: WagerStake): void {
+    if (!Number.isSafeInteger(stake.amountMinor) || stake.amountMinor <= 0
+        || !Number.isSafeInteger(stake.coinStake) || stake.coinStake < 0
+        || !Number.isSafeInteger(stake.earningsStakeMinor) || stake.earningsStakeMinor < 0
+        || stake.coinStake + stake.earningsStakeMinor !== stake.amountMinor) {
+        throw new Error("invalid_wager_stake");
+    }
 }
 
 export function releaseWithdrawal(ledger: EarningsLedger, amountMinor: number): EarningsLedger {

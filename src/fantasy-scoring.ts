@@ -10,6 +10,7 @@ export interface FplEvent {
     is_current: boolean;
     is_next?: boolean;
     finished: boolean;
+    data_checked?: boolean;
     deadline_time?: string;
 }
 
@@ -231,7 +232,12 @@ async function loadOfficialGameweekScores(gameweek: number): Promise<OfficialGam
         }
         pointsByPlayer.set(entry.id, points);
     }
-    return { gameweek: event.id, gameweekName: event.name, isFinal: event.finished, pointsByPlayer };
+    return {
+        gameweek: event.id,
+        gameweekName: event.name,
+        isFinal: event.finished && event.data_checked === true,
+        pointsByPlayer,
+    };
 }
 
 export async function getOfficialGameweekScores(gameweek: number): Promise<OfficialGameweekScores> {

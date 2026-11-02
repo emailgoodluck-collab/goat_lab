@@ -131,6 +131,11 @@ export function createFirestormCore() {
         challengeError: '',
         challengeStandings: { weekly: null, monthly: null },
         challengeStandingsError: '',
+        wagers: { weeklyPool: null, monthlyPool: null, myWagers: [], incoming: [] },
+        wagerError: '',
+        wagerMessage: '',
+        wagerBusy: false,
+        wagerCreateKey: '',
         walletError: '',
         walletConversionError: '',
         walletConversionMessage: '',
@@ -1232,7 +1237,113 @@ export function createFirestormCore() {
         } catch (error) {
             state.challengeStandingsError = error instanceof Error ? error.message : String(error);
         }
+        try {
+            const response = await authenticatedRequest('/fantasy/wagers');
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `wagers_${response.status}`);
+            if (!Array.isArray(payload.myWagers) || !Array.isArray(payload.incoming)) {
+                throw new Error('wagers_response_invalid');
+            }
+            state.wagers = {
+                weeklyPool: payload.weeklyPool || null,
+                monthlyPool: payload.monthlyPool || null,
+                myWagers: payload.myWagers,
+                incoming: payload.incoming,
+            };
+        } catch (error) {
+            state.wagerError = error instanceof Error ? error.message : String(error);
+            state.wagers = { weeklyPool: null, monthlyPool: null, myWagers: [], incoming: [] };
+        }
         emit();
+    }
+
+    async function submitWagerRequest(path, body, successMessage) {
+        if (!state.authenticated || state.wagerBusy) return false;
+        state.wagerBusy = true;
+        state.wagerError = '';
+        state.wagerMessage = '';
+        emit();
+        try {
+            const response = await authenticatedRequest(path, {
+                method: 'POST',
+                body: JSON.stringify(body),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(payload.error || `wager_${response.status}`);
+            state.wagerMessage = successMessage;
+            await loadWallet(state);
+            await refreshChallenges();
+            return true;
+        } catch (error) {
+            const code = error instanceof Error ? error.message : String(error);
+            state.wagerError = {
+                insufficient_coin_balance: 'Your coin balance does not cover that stake.',
+                insufficient_available_earnings: 'Your available earnings do not cover the remaining stake.',
+                wallet_not_found: 'No wallet is linked to this signed-in account.',
+                wager_stake_mismatch: 'This pool already has a different fixed stake; match the listed amount.',
+                wager_period_locked: 'Entry is closed because the official period has started.',
+                wager_lineup_not_confirmed: 'Confirm a valid starting lineup before entering this wager.',
+                wager_already_resolved: 'This wager has already been answered.',
+            }[code] || code;
+            return false;
+        } finally {
+            state.wagerBusy = false;
+            emit();
+        }
+    }
+
+    async function joinWagerPool(period, stakeMinor) {
+        if (!['weekly', 'monthly'].includes(period)
+            || !Number.isSafeInteger(stakeMinor) || stakeMinor <= 0) {
+            state.wagerError = 'Enter a positive whole-number coin-equivalent stake.';
+            state.wagerMessage = '';
+            emit();
+            return false;
+        }
+        return submitWagerRequest(
+            `/fantasy/wagers/pools/${period}/join`,
+            { stakeMinor },
+            'Your stake is reserved in escrow for this pool.',
+        );
+    }
+
+    async function createHeadToHeadWager(opponentId, stakeMinor) {
+        const targetId = String(opponentId || '').trim();
+        if (!targetId || targetId.length > 128
+            || !Number.isSafeInteger(stakeMinor) || stakeMinor <= 0) {
+            state.wagerError = 'Enter a manager ID and a positive whole-number stake.';
+            state.wagerMessage = '';
+            emit();
+            return false;
+        }
+        if (!state.wagerCreateKey) state.wagerCreateKey = crypto.randomUUID();
+        const created = await submitWagerRequest(
+            '/fantasy/wagers/head-to-head',
+            { opponentId: targetId, stakeMinor, idempotencyKey: state.wagerCreateKey },
+            'Challenge sent; your stake is reserved until it is accepted or declined.',
+        );
+        if (created) state.wagerCreateKey = '';
+        return created;
+    }
+
+    async function respondToWager(wagerId, decision) {
+        if (!wagerId || !['accepted', 'declined'].includes(decision)) return false;
+        return submitWagerRequest(
+            `/fantasy/wagers/${encodeURIComponent(wagerId)}/respond`,
+            { decision },
+            decision === 'accepted'
+                ? 'Wager accepted; both stakes are now escrowed.'
+                : 'Wager declined; the challenger’s reserved stake has been returned.',
+        );
+    }
+
+    async function cancelWager(wagerId) {
+        if (!wagerId) return false;
+        return submitWagerRequest(
+            `/fantasy/wagers/${encodeURIComponent(wagerId)}/cancel`,
+            {},
+            'Wager cancelled; reserved stakes have been returned.',
+        );
     }
 
     async function createChallenge(opponentId, sourcePostId) {
@@ -1697,10 +1808,16 @@ export function createFirestormCore() {
         }));
     }
 
+    async function refreshWallet() {
+        await loadAuthenticatedWallet(state);
+        emit();
+    }
+
     return {
         state,
         onChange,
         refresh,
+        refreshWallet,
         clearAccountSquad,
         getActivePlayer,
         getSelectedPlayers,
@@ -1727,6 +1844,10 @@ export function createFirestormCore() {
         loadForumReplies,
         replyToPost,
         refreshChallenges,
+        joinWagerPool,
+        createHeadToHeadWager,
+        respondToWager,
+        cancelWager,
         convertFundedCoins,
         requestWithdrawal,
         createChallenge,
