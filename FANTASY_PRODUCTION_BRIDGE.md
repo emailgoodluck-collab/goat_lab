@@ -10,7 +10,7 @@ The authenticated manager-lineup endpoint returns the saved formation, starting 
 
 ## Product intent and current earnings path
 
-Goal Diggers' intended earnings model is first-party: its own substrate measures monetizable engagement across the app and grows the user's coin earnings from that activity. The coins are the user's earnings; users may convert/withdraw them or keep them in the app. Users do not need to deposit money to earn. The revenue engine is separate from the Corps Cash Engine: CashCore is the withdrawal/payout rail, not the source of earnings. Official player-data transfers and squad drafting/roster management are fantasy operations, not revenue-generating wallet activities.
+Goal Diggers' intended earnings model is first-party: its own substrate measures monetizable engagement across the app and grows the user's coin earnings from that activity. The coins are the user's earnings; users may convert them to available USD, spend them in-app, or keep them in the app. Withdrawals use available USD only. Users do not need to deposit money to earn. The revenue engine is separate from the Corps Cash Engine: CashCore is the withdrawal/payout rail, not the source of earnings. Official player-data transfers and squad drafting/roster management are fantasy operations, not revenue-generating wallet activities.
 
 Authenticated `POST /api/fantasy/me/activity` credits one coin and one funded coin per accepted navigation, interface, or form-activity event under the verified Firebase UID. The wallet update and immutable ledger entry are atomic, and event UUIDs make retries idempotent. Fantasy roster operations do not mint coins. Community engagement remains measured separately.
 
