@@ -1,4 +1,4 @@
-import { createFirestormCore } from './core.js?v=20261103-coin-analytics-1';
+import { createFirestormCore } from './core.js?v=20261103-wallet-release-2';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
@@ -12,7 +12,7 @@ import {
 import { getAuthErrorMessage } from './auth-errors.js?v=20261009-email-auth-1';
 import { renderDraftRoute } from './views/draft.js?v=20261014-guest-draft-3';
 import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=20261015-banter-ground-2';
-import { renderProfileRoute } from './views/profile.js?v=20261103-coin-analytics-1';
+import { renderProfileRoute } from './views/profile.js?v=20261103-wallet-release-2';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
 import { renderChallengeRoute } from './views/challenge.js?v=20261105-wager-wallet-1';
 import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261028-manager-lineup-1';
