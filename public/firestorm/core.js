@@ -19,7 +19,6 @@ const LS_KEYS = {
     chat: 'firestorm.chat',
     arcade: 'firestorm.arcade',
     account: 'firestorm.account',
-    wallet: 'firestorm.wallet',
     session: 'firestorm.session',
     game: 'firestorm.game',
     activePlayer: 'firestorm.activePlayer',
@@ -50,8 +49,6 @@ const DEFAULT_ACCOUNT = {
 };
 
 const DEFAULT_WALLET = {
-    coins: 0,
-    fundedCoins: 0,
     availableYieldUnits: 0,
     pendingYieldUnits: 0,
     claimedYieldUnits: 0,
@@ -92,6 +89,7 @@ const ARCADE_QUESTIONS = [
 ];
 
 export function createFirestormCore() {
+    localStorage.removeItem('firestorm.wallet');
     const state = {
         players: [],
         selectedIds: new Set(),
@@ -1487,12 +1485,11 @@ export function createFirestormCore() {
         }
     }
 
-    async function convertFundedCoins() {
+    async function convertFundedCoins(coinsToConvert) {
         if (!state.authenticated || state.walletConverting) return false;
-        const coinsToConvert = Number(state.wallet.fundedCoins ?? 0);
         const minimum = Number(state.wallet.conversionPreview?.minimumWithdrawalCredits ?? 300);
         if (!Number.isSafeInteger(coinsToConvert) || coinsToConvert < minimum) {
-            state.walletConversionError = `At least ${minimum} funded credits are required to convert.`;
+            state.walletConversionError = `Enter at least ${minimum} coins to convert.`;
             state.walletConversionMessage = '';
             emit();
             return false;
@@ -1519,11 +1516,14 @@ export function createFirestormCore() {
             state.accountIdentity = walletPayload.identity && typeof walletPayload.identity === 'object'
                 ? walletPayload.identity
                 : null;
-            state.wallet = normalizeWallet(walletPayload.wallet || DEFAULT_WALLET);
+            state.wallet = normalizeWallet({
+                ...(walletPayload.wallet || DEFAULT_WALLET),
+                analyticsSummary: walletPayload.analyticsSummary,
+            });
             state.walletLedgerEntries = Array.isArray(walletPayload.ledgerEntries)
                 ? walletPayload.ledgerEntries
                 : [];
-            state.walletConversionMessage = `${payload.conversion.amountMinor} cents were converted to available earnings.`;
+            state.walletConversionMessage = `$${(payload.conversion.amountMinor / 100).toFixed(2)} was added to available earnings.`;
             return true;
         } catch (error) {
             state.walletConversionError = error instanceof Error ? error.message : String(error);
@@ -1538,15 +1538,6 @@ export function createFirestormCore() {
         if (!state.authenticated || state.withdrawalRequesting) return false;
         if (!Number.isSafeInteger(amountMinor) || amountMinor < 300) {
             state.withdrawalError = 'Withdrawals require at least $3.00.';
-            state.withdrawalMessage = '';
-            emit();
-            return false;
-        }
-        const withdrawalCapacityMinor = Number.isSafeInteger(Number(state.wallet.withdrawalCapacityMinor))
-            ? Number(state.wallet.withdrawalCapacityMinor)
-            : Number(state.wallet.availableEarningsMinor || 0);
-        if (amountMinor > withdrawalCapacityMinor) {
-            state.withdrawalError = 'The requested amount exceeds available earnings and coin balance.';
             state.withdrawalMessage = '';
             emit();
             return false;
@@ -1787,10 +1778,6 @@ export function createFirestormCore() {
         return progressionSaveQueue;
     }
 
-    function saveWallet() {
-        localStorage.setItem(LS_KEYS.wallet, JSON.stringify(state.wallet));
-    }
-
     function saveGame() {
         localStorage.setItem(LS_KEYS.game, JSON.stringify(state.game));
         persistGuestSquad();
@@ -2028,18 +2015,24 @@ function normalizeAccount(value) {
 
 function normalizeWallet(value) {
     const existing = value && typeof value === 'object' ? value : {};
+    const normalized = { ...existing };
+    delete normalized.coins;
+    delete normalized.fundedCoins;
+    delete normalized.withdrawalCapacityMinor;
+    if (normalized.conversionPreview && typeof normalized.conversionPreview === 'object') {
+        normalized.conversionPreview = {
+            eligibleForConversion: Boolean(normalized.conversionPreview.eligibleForConversion),
+            minimumWithdrawalCredits: Number.isSafeInteger(normalized.conversionPreview.minimumWithdrawalCredits)
+                ? normalized.conversionPreview.minimumWithdrawalCredits
+                : 300,
+        };
+    }
     const normalizeUnits = (amount) => {
         const units = Number(amount);
         return Number.isSafeInteger(units) && units > 0 ? units : 0;
     };
     return {
-        ...existing,
-        coins: Number.isSafeInteger(Number(existing.coins)) && Number(existing.coins) >= 0
-            ? Number(existing.coins)
-            : 0,
-        fundedCoins: Number.isSafeInteger(Number(existing.fundedCoins)) && Number(existing.fundedCoins) >= 0
-            ? Number(existing.fundedCoins)
-            : 0,
+        ...normalized,
         availableEarningsMinor: Number.isSafeInteger(Number(existing.availableEarningsMinor))
             && Number(existing.availableEarningsMinor) >= 0
             ? Number(existing.availableEarningsMinor)
@@ -2148,7 +2141,10 @@ async function loadAuthenticatedWallet(state, isCurrentRefresh = () => true) {
         state.accountIdentity = payload.identity && typeof payload.identity === 'object'
             ? payload.identity
             : null;
-        state.wallet = normalizeWallet(payload.wallet || DEFAULT_WALLET);
+        state.wallet = normalizeWallet({
+            ...(payload.wallet || DEFAULT_WALLET),
+            analyticsSummary: payload.analyticsSummary,
+        });
         state.walletLedgerEntries = Array.isArray(payload.ledgerEntries)
             ? payload.ledgerEntries
             : [];

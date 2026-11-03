@@ -5,16 +5,6 @@ export function renderProfileRoute(core) {
     const walletRecordAvailable = core.state.authenticated
         && core.state.walletExists
         && !core.state.walletError;
-    const hasCoins = walletRecordAvailable
-        && Object.prototype.hasOwnProperty.call(wallet, 'coins')
-        && Number.isFinite(Number(wallet.coins))
-        && Number(wallet.coins) >= 0;
-    const coins = hasCoins
-        ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(wallet.coins))
-        : '—';
-    const fundedCoins = Number.isSafeInteger(Number(wallet.fundedCoins)) && Number(wallet.fundedCoins) >= 0
-        ? Number(wallet.fundedCoins)
-        : 0;
     const availableEarnings = walletRecordAvailable
         && Number.isSafeInteger(Number(wallet.availableEarningsMinor))
         && Number(wallet.availableEarningsMinor) >= 0
@@ -28,22 +18,24 @@ export function renderProfileRoute(core) {
         && Number(wallet.escrowedWagersMinor) >= 0
         ? Number(wallet.escrowedWagersMinor)
         : 0;
-    const withdrawalCapacityMinor = Number.isSafeInteger(Number(wallet.withdrawalCapacityMinor))
-        && Number(wallet.withdrawalCapacityMinor) >= 0
-        ? Number(wallet.withdrawalCapacityMinor)
-        : availableEarningsMinor;
     const conversion = wallet.conversionPreview;
-    const conversionText = conversion?.available
-        ? `Conversion balance: ${fundedCoins.toLocaleString()} credits · ${conversion.usdtAmount} USDT available for conversion.`
-        : 'Funded balance is unavailable for conversion.';
+    const weeklyCoinTotal = walletRecordAvailable
+        && Number.isSafeInteger(wallet.analyticsSummary?.weeklyCoinTotal)
+        ? wallet.analyticsSummary.weeklyCoinTotal
+        : null;
+    const weeklyCoinSummary = weeklyCoinTotal === null
+        ? 'Not available'
+        : weeklyCoinTotal === 0
+            ? 'Under 100 coins'
+            : `${weeklyCoinTotal.toLocaleString()}+ coins`;
     const canConvert = core.state.authenticated
-        && fundedCoins >= Number(conversion?.minimumWithdrawalCredits || 300)
+        && conversion?.eligibleForConversion === true
         && !core.state.walletConverting;
     const validPayoutAddress = core.state.account.payoutNetwork === 'bnb-smart-chain-bep20-usdt'
         && /^0x[a-fA-F0-9]{40}$/.test(core.state.account.payoutAddress);
     const canRequestWithdrawal = core.state.authenticated
         && walletRecordAvailable
-        && withdrawalCapacityMinor >= 300
+        && (wallet.withdrawalEligible === true || availableEarningsMinor >= 300)
         && validPayoutAddress
         && !core.state.withdrawalRequesting;
     const engagementActivity = core.state.engagementActivity;
@@ -73,17 +65,9 @@ export function renderProfileRoute(core) {
             const amount = Number.isSafeInteger(Number(entry.amountMinor)) && Number(entry.amountMinor) >= 0
                 ? Number(entry.amountMinor)
                 : 0;
-            const description = type === 'NATIVE_ACTIVITY_CREDIT'
-                ? `+${Number(entry.coinsCredited) || 0} coin from app activity`
-                : type === 'ACTIVITY_REWARD_CREDIT'
-                    ? `+${amount} funded credits`
-                : type === 'ACTIVITY_REWARD_CAPPED'
-                    ? 'Daily activity limit reached'
-                    : type === 'FUNDED_REWARD_CREDIT'
-                        ? `+${amount} funded credits`
-                        : type === 'COIN_CONVERSION_CREDIT'
-                            ? `${Number(entry.coinsConverted) || 0} credits converted · +$${(amount / 100).toFixed(2)} available`
-                            : type === 'WAGER_STAKE_DEBIT'
+            const description = type === 'COIN_CONVERSION_CREDIT'
+                ? `Conversion completed · +$${(amount / 100).toFixed(2)} available`
+                : type === 'WAGER_STAKE_DEBIT'
                                 ? `Wager stake reserved · ${Number(entry.coinStake) || 0} coins + $${((Number(entry.earningsStakeMinor) || 0) / 100).toFixed(2)} earnings`
                                 : type === 'WAGER_REFUND'
                                     ? `Wager refunded · ${Number(entry.coinStake) || 0} coins + $${((Number(entry.earningsStakeMinor) || 0) / 100).toFixed(2)} earnings returned`
@@ -163,31 +147,32 @@ export function renderProfileRoute(core) {
                 ${core.state.authenticated && !core.state.walletError && !core.state.walletExists
                     ? '<p class="panel-caption" role="status">No wallet record is linked to this Firebase sign-in. Check the email and Account ID above; no financial history has been moved.</p>'
                     : ''}
-                <div class="claimed-balance">
-                    <span class="claimed-balance__label">Coin balance</span>
-                    <strong class="claimed-balance__value" data-value="${escapeHtml(coins)}" data-visible="false" data-coin-balance>••••</strong>
-                    <button type="button" class="claimed-balance__toggle" data-action="reveal-wallet-balance"
-                        aria-label="Reveal coin balance">Reveal</button>
-                </div>
+                <h3>App activity coin summary</h3>
+                <p class="panel-caption"><strong>${escapeHtml(weeklyCoinSummary)}</strong> this UTC week. Analytics are shown in 100-coin bands; the live balance and individual activity credits are not displayed.</p>
                 <h3>Recorded community activity</h3>
                 ${core.state.engagementError
                     ? `<p class="forum-error" role="alert">${escapeHtml(core.state.engagementError)}</p>`
                     : engagementActivity
                         ? `<p class="panel-caption">${engagementTotal.toLocaleString()} server-recorded events · ${engagementThisMonth.toLocaleString()} this month.</p>`
                         : '<p class="panel-caption">Community activity measurement is unavailable.</p>'}
-                <p class="panel-caption">Each authenticated navigation or general app action credits one coin. Squad, lineup, and transfer operations do not earn coins. Community activity is shown separately.</p>
+                <p class="panel-caption">Coin accrual continues in the ledger. Squad, lineup, and transfer operations do not earn coins. Community activity is shown separately.</p>
                 <p class="panel-caption">Available earnings: ${availableEarnings === '—' ? '—' : `$${escapeHtml(availableEarnings)}`} USD</p>
                 <p class="panel-caption">Reserved for wagers: ${walletRecordAvailable ? `$${(escrowedWagersMinor / 100).toFixed(2)} USD equivalent` : '—'}. Reserved stakes cannot be converted or withdrawn.</p>
-                <p class="panel-caption">${escapeHtml(conversionText)}</p>
+                <p class="panel-caption">${canConvert ? 'Coin conversion is available. Enter the amount to convert; the server checks the current balance.' : 'Coin conversion is unavailable until the minimum balance is met.'}</p>
                 ${core.state.walletConversionError ? `<p class="forum-error" role="alert">${escapeHtml(core.state.walletConversionError)}</p>` : ''}
                 ${core.state.walletConversionMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.walletConversionMessage)}</p>` : ''}
-                <button type="button" class="action-btn" data-action="convert-funded-coins"
-                    ${canConvert ? '' : 'disabled'}>
-                    ${core.state.walletConverting ? 'Converting…' : 'Convert funded coins'}
-                </button>
+                <form data-action="coin-conversion">
+                    <label><span>Coins to convert</span>
+                        <input name="coinsToConvert" type="number" min="${Number(conversion?.minimumWithdrawalCredits || 300)}"
+                            step="1" inputmode="numeric" required ${canConvert ? '' : 'disabled'}>
+                    </label>
+                    <button type="submit" class="action-btn" ${canConvert ? '' : 'disabled'}>
+                        ${core.state.walletConverting ? 'Converting…' : 'Convert coins'}
+                    </button>
+                </form>
                 <hr>
                 <h3>Request a withdrawal</h3>
-                <p class="panel-caption">BEP-20 USDT on BNB Smart Chain only. Minimum $3.00. Requests use available earnings first, then the coin balance at the current conversion rate; authorized review is required.</p>
+                <p class="panel-caption">BEP-20 USDT on BNB Smart Chain only. Minimum $3.00. Requests use available earnings first, then reserve the remaining amount from coins; authorized review is required.</p>
                 ${!validPayoutAddress && core.state.authenticated
                     ? '<p class="panel-caption">Save a valid BNB Smart Chain payout address in your profile before requesting.</p>'
                     : ''}
@@ -195,7 +180,7 @@ export function renderProfileRoute(core) {
                 ${core.state.withdrawalMessage ? `<p class="profile-save-status" role="status">${escapeHtml(core.state.withdrawalMessage)}</p>` : ''}
                 <form data-action="withdrawal-request">
                     <label><span>Amount (USD)</span>
-                        <input name="amount" type="number" min="3.00" max="${(withdrawalCapacityMinor / 100).toFixed(2)}"
+                        <input name="amount" type="number" min="3.00"
                             step="0.01" inputmode="decimal" required
                             ${canRequestWithdrawal ? '' : 'disabled'}>
                     </label>

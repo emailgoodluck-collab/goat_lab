@@ -21,21 +21,6 @@ const NON_EARNING_ROSTER_ACTIONS = new Set([
 
 let currentUser = null;
 let lastNavigationLocation = '';
-let latestCoins = null;
-
-function refreshVisibleCoinBalance() {
-    if (!Number.isSafeInteger(latestCoins) || latestCoins < 0) return;
-    const formattedCoins = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(latestCoins);
-    document.querySelectorAll('[data-coin-balance]').forEach((element) => {
-        if (!(element instanceof HTMLElement)) return;
-        if (element.textContent?.trim() !== '••••') {
-            element.textContent = formattedCoins;
-        }
-        if (element.classList.contains('claimed-balance__value')) {
-            element.dataset.value = formattedCoins;
-        }
-    });
-}
 
 async function dispatchActivityCredit(actionType) {
     if (!currentUser) return;
@@ -60,12 +45,6 @@ async function dispatchActivityCredit(actionType) {
         if (!response.ok || payload.success !== true) {
             throw new Error(payload.error || `activity_credit_${response.status}`);
         }
-        const coins = payload.activity?.coins;
-        if (!Number.isSafeInteger(coins) || coins < 0) {
-            throw new Error('activity_credit_response_invalid');
-        }
-        latestCoins = coins;
-        refreshVisibleCoinBalance();
     } catch (error) {
         console.error('Activity coin credit failed:', error);
     }
@@ -89,14 +68,6 @@ document.addEventListener('click', (event) => {
         ? 'TEST_ACTION'
         : 'UI_INTERACTION';
     void dispatchActivityCredit(actionType);
-});
-
-document.addEventListener('click', (event) => {
-    if (!(event.target instanceof Element)
-        || !event.target.closest('[data-action="toggle-wallet-balance"], [data-action="reveal-wallet-balance"]')) {
-        return;
-    }
-    queueMicrotask(refreshVisibleCoinBalance);
 });
 
 document.addEventListener('change', (event) => {

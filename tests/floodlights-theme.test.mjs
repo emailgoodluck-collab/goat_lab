@@ -106,7 +106,9 @@ test("serves the Floodlights design system across the Goal Diggers platform", ()
   assert.match(historyView, /No manager scores are available for this gameweek/);
   assert.match(appShell, /authSessionStatus\.textContent\s*=\s*authUser\s*\?\s*'Signed in'/);
   assert.doesNotMatch(appShell, /authUser\.email/);
-  assert.match(app, /data-action="toggle-wallet-balance"/);
+  assert.match(app, /href="#profile" data-route="profile" aria-label="Open wallet analytics"/);
+  assert.doesNotMatch(app, /toggle-wallet-balance|reveal-wallet-balance|data-coin-balance/);
+  assert.match(profileView, /100-coin bands/);
   assert.match(forumTheme, /gdf-forum__post--self/);
   assert.match(motionEntry, /\.gdf-forum__surface, \.gdf-forum__post/);
 

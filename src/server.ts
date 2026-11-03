@@ -31,11 +31,9 @@ import {
 } from "./fpl-sync.js";
 import { getArenaLiveScores } from "./live-scores.js";
 import { reportPulse } from "./sovereign-reporter.js";
-import {
-    AUTHORITATIVE_CONVERSION_POLICY,
-    convertGameCreditsToUsdMinor,
-    previewGameCreditConversion,
-} from "./conversion-policy.js";
+import { AUTHORITATIVE_CONVERSION_POLICY } from "./conversion-policy.js";
+import { getUtcWeek, roundCoinActivitySummary } from "./coin-analytics.js";
+import { createWalletPresentation, projectWalletLedgerEntry } from "./wallet-presentation.js";
 import {
     convertFundedCoins,
     creditFundedCoins,
@@ -1499,75 +1497,45 @@ app.get('/api/fantasy/me/wallet', async (req: Request, res: Response) => {
             .doc(userId)
             .collection('wallets')
             .doc('primary');
-        const [walletSnapshot, ledgerSnapshot] = await Promise.all([
+        const week = getUtcWeek();
+        const [walletSnapshot, ledgerSnapshot, weeklyActivityCountSnapshot] = await Promise.all([
             walletRef.get(),
             userRef.collection('ledger_entries').orderBy('createdAt', 'desc').limit(50).get(),
+            userRef.collection('activity_events')
+                .where('recordedAt', '>=', week.start)
+                .where('recordedAt', '<', week.end)
+                .count()
+                .get(),
         ]);
-        const ledgerEntries = ledgerSnapshot.docs.map((entry) => {
-            const data = entry.data();
-            return {
-                id: entry.id,
-                type: typeof data.type === 'string' ? data.type : 'UNKNOWN',
-                source: typeof data.source === 'string' ? data.source : null,
-                referenceId: typeof data.referenceId === 'string' ? data.referenceId : null,
-                amountMinor: Number.isSafeInteger(data.amountMinor) ? data.amountMinor : 0,
-                coinsConverted: Number.isSafeInteger(data.coinsConverted) ? data.coinsConverted : null,
-                coinStake: Number.isSafeInteger(data.coinStake) ? data.coinStake : null,
-                earningsStakeMinor: Number.isSafeInteger(data.earningsStakeMinor) ? data.earningsStakeMinor : null,
-                wagerStakeMinor: Number.isSafeInteger(data.wagerStakeMinor) ? data.wagerStakeMinor : null,
-                officialScore: Number.isSafeInteger(data.officialScore) ? data.officialScore : null,
-                currency: typeof data.currency === 'string' ? data.currency : 'USD',
-                currencyExponent: Number.isInteger(data.currencyExponent) ? data.currencyExponent : 2,
-                createdAt: typeof data.createdAt === 'string' ? data.createdAt : null,
-            };
-        });
+        const ledgerEntries = ledgerSnapshot.docs
+            .map((entry) => projectWalletLedgerEntry(entry.id, entry.data()))
+            .filter((entry) => entry !== null);
+        const weeklyActivityCount = weeklyActivityCountSnapshot.data().count;
+        const analyticsSummary = {
+            weeklyCoinTotal: roundCoinActivitySummary(weeklyActivityCount),
+            weekStart: week.start,
+            weekEnd: week.end,
+        };
         if (!walletSnapshot.exists) {
             return res.status(200).json({
                 success: true,
                 identity,
                 exists: false,
                 wallet: null,
+                analyticsSummary,
                 ledgerEntries,
             });
         }
 
         const storedWallet = walletSnapshot.data() || {};
-        const walletFields = [
-            'coins',
-            'fundedCoins',
-            'pendingRevenue',
-            'claimedRevenue',
-            'availableEarningsMinor',
-            'lockedEarningsMinor',
-            'escrowedWagersMinor',
-            'pendingWithdrawalMinor',
-            'paidOutMinor',
-            'currency',
-            'currencyExponent',
-            'updatedAt',
-        ];
-        const wallet = Object.fromEntries(
-            walletFields
-                .filter((field) => Object.prototype.hasOwnProperty.call(storedWallet, field))
-                .map((field) => [field, storedWallet[field]]),
-        );
-        wallet.conversionPreview = previewGameCreditConversion(
-            Number.isSafeInteger(storedWallet.fundedCoins) ? storedWallet.fundedCoins : 0,
-        );
-        const visibleCoins = Number.isSafeInteger(storedWallet.coins) && storedWallet.coins >= 0
-            ? storedWallet.coins
-            : 0;
-        const availableEarningsMinor = Number.isSafeInteger(storedWallet.availableEarningsMinor)
-            && storedWallet.availableEarningsMinor >= 0
-            ? storedWallet.availableEarningsMinor
-            : 0;
-        wallet.withdrawalCapacityMinor = availableEarningsMinor
-            + (visibleCoins > 0 ? convertGameCreditsToUsdMinor(visibleCoins) : 0);
-        if (!Number.isSafeInteger(wallet.withdrawalCapacityMinor)) {
-            throw new Error("withdrawal_capacity_overflow");
-        }
-
-        return res.status(200).json({ success: true, identity, exists: true, wallet, ledgerEntries });
+        const presentation = createWalletPresentation(storedWallet, weeklyActivityCount, week);
+        return res.status(200).json({
+            success: true,
+            identity,
+            exists: true,
+            ...presentation,
+            ledgerEntries,
+        });
     } catch (err) {
         console.error('/api/fantasy/me/wallet GET error:', err);
         return respondWithFirestoreError(res, err, 'Failed to fetch wallet');
@@ -1589,7 +1557,7 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
         const walletRef = userRef.collection('wallets').doc('primary');
         const ledgerRef = userRef.collection('ledger_entries')
             .doc(`native_activity_${parsed.data.eventId}`);
-        let result: { coins: number; alreadyProcessed: boolean } | undefined;
+        let alreadyProcessed: boolean | undefined;
 
         await db.runTransaction(async (transaction) => {
             const [activitySnapshot, walletSnapshot, ledgerSnapshot] = await Promise.all([
@@ -1602,7 +1570,7 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
                 if (ledgerSnapshot.data()?.actionType !== parsed.data.actionType) {
                     throw new Error('activity_event_id_conflict');
                 }
-                result = { coins: Number(wallet.coins ?? 0), alreadyProcessed: true };
+                alreadyProcessed = true;
                 return;
             }
             if (activitySnapshot.exists
@@ -1612,7 +1580,6 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
 
             const creditedWallet = creditFundedCoins(wallet, NATIVE_ACTIVITY_COINS_PER_EVENT);
             const now = new Date().toISOString();
-            const coins = Number(creditedWallet.coins);
             transaction.set(walletRef, {
                 ...creditedWallet,
                 currency: 'USD',
@@ -1635,23 +1602,19 @@ app.post('/api/fantasy/me/activity', async (req: Request, res: Response) => {
                 currencyExponent: 2,
                 createdAt: now,
             });
-            result = { coins, alreadyProcessed: false };
+            alreadyProcessed = false;
         });
 
-        if (!result) throw new Error('native_activity_credit_unavailable');
+        if (alreadyProcessed === undefined) throw new Error('native_activity_credit_unavailable');
         reportPulse(
-            result.alreadyProcessed ? 'UNCHANGED' : 'COMMITTED',
+            alreadyProcessed ? 'UNCHANGED' : 'COMMITTED',
             parsed.data.actionType,
-            `${result.alreadyProcessed ? 0 : NATIVE_ACTIVITY_COINS_PER_EVENT} coin(s)`,
-            result.alreadyProcessed ? 'DUPLICATE_EVENT' : 'NATIVE_ACTIVITY_CREDIT',
+            `${alreadyProcessed ? 0 : NATIVE_ACTIVITY_COINS_PER_EVENT} coin(s)`,
+            alreadyProcessed ? 'DUPLICATE_EVENT' : 'NATIVE_ACTIVITY_CREDIT',
         );
         return res.status(200).json({
             success: true,
-            activity: {
-                actionType: parsed.data.actionType,
-                coinsCredited: result.alreadyProcessed ? 0 : NATIVE_ACTIVITY_COINS_PER_EVENT,
-                ...result,
-            },
+            activity: { recorded: true },
         });
     } catch (err) {
         const message = err instanceof Error ? err.message : '';
@@ -1701,7 +1664,6 @@ app.post('/api/fantasy/me/convert-coins', async (req: Request, res: Response) =>
         let conversionResult: {
             amountMinor: number;
             availableEarningsMinor: number;
-            coins: number;
             alreadyProcessed: boolean;
         } | undefined;
 
@@ -1719,7 +1681,6 @@ app.post('/api/fantasy/me/convert-coins', async (req: Request, res: Response) =>
                 conversionResult = {
                     amountMinor: Number(prior.amountMinor),
                     availableEarningsMinor: Number(wallet.availableEarningsMinor ?? 0),
-                    coins: Number(wallet.coins ?? 0),
                     alreadyProcessed: true,
                 };
                 return;
@@ -1745,7 +1706,6 @@ app.post('/api/fantasy/me/convert-coins', async (req: Request, res: Response) =>
             conversionResult = {
                 amountMinor: converted.amountMinor,
                 availableEarningsMinor: converted.ledger.availableEarningsMinor,
-                coins: Number(converted.wallet.coins),
                 alreadyProcessed: false,
             };
         });

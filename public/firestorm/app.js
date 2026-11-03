@@ -1,4 +1,4 @@
-import { createFirestormCore } from './core.js?v=20261105-wager-wallet-1';
+import { createFirestormCore } from './core.js?v=20261103-coin-analytics-1';
 import {
     getFantasyUser,
     getFantasyAuthInitializationError,
@@ -12,7 +12,7 @@ import {
 import { getAuthErrorMessage } from './auth-errors.js?v=20261009-email-auth-1';
 import { renderDraftRoute } from './views/draft.js?v=20261014-guest-draft-3';
 import { renderForumRoute, setForumSearchQuery } from './views/forum.js?v=20261015-banter-ground-2';
-import { renderProfileRoute } from './views/profile.js?v=20261025-activity-earnings-1';
+import { renderProfileRoute } from './views/profile.js?v=20261103-coin-analytics-1';
 import { renderFantasyHubRoute } from './views/fantasy-hub.js?v=20261009-roster-lock-1';
 import { renderChallengeRoute } from './views/challenge.js?v=20261105-wager-wallet-1';
 import { renderLeaderboardRoute } from './views/leaderboard.js?v=20261028-manager-lineup-1';
@@ -81,11 +81,10 @@ app.innerHTML = `
             </nav>
 
             <div class="topbar-actions">
-                <button type="button" class="topbar-metric topbar-wallet" data-action="toggle-wallet-balance"
-                    aria-label="Reveal coin balance">
+                <a class="topbar-metric topbar-wallet" href="#profile" data-route="profile" aria-label="Open wallet analytics">
                     <span><span class="topbar-wallet__icon" aria-hidden="true">◈</span> Coins</span>
-                    <strong data-coin-balance>••••</strong>
-                </button>
+                    <strong>Analytics</strong>
+                </a>
                 <span class="topbar-metric-mask">
                     <a class="topbar-metric" href="#draft" data-route="draft" aria-label="Open my squad">
                         <span>My squad</span>
@@ -182,10 +181,10 @@ const authSessionError = document.getElementById('authSessionError');
 const navLinks = Array.from(document.querySelectorAll('.app-primary-nav__link'));
 let forumRouteKey = '';
 let forumPollTimer = null;
-let walletBalanceVisible = false;
 let challengeRouteLoaded = false;
 let leaderboardRouteLoaded = false;
 let historyRouteLoaded = false;
+let profileRouteLoaded = false;
 let authUser = null;
 let authEmailModeValue = 'sign-in';
 
@@ -220,29 +219,6 @@ function getRoute() {
     return Object.prototype.hasOwnProperty.call(ROUTES, raw) ? raw : 'fantasy';
 }
 
-function syncWalletBalanceDisplay() {
-    const coins = core.state.wallet.coins;
-    const walletRecordAvailable = core.state.authenticated
-        && core.state.walletExists
-        && !core.state.walletError;
-    const amount = !walletRecordAvailable || coins === undefined || coins === null || coins === ''
-        ? '—'
-        : Number.isFinite(Number(coins)) && Number(coins) >= 0
-            ? new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(coins))
-            : '—';
-    document.querySelectorAll('[data-coin-balance]').forEach((element) => {
-        element.textContent = walletBalanceVisible ? amount : '••••';
-    });
-    document.querySelectorAll('[data-action="toggle-wallet-balance"]').forEach((button) => {
-        button.setAttribute('aria-label', walletBalanceVisible ? 'Hide coin balance' : 'Reveal coin balance');
-    });
-    const profileButton = document.querySelector('[data-action="reveal-wallet-balance"]');
-    if (profileButton instanceof HTMLButtonElement) {
-        profileButton.textContent = walletBalanceVisible ? 'Hide' : 'Reveal';
-        profileButton.setAttribute('aria-label', walletBalanceVisible ? 'Hide coin balance' : 'Reveal coin balance');
-    }
-}
-
 function syncShell(route) {
     const descriptor = core.getRouteDescriptor(route);
     routeEyebrow.textContent = route === 'fantasy' ? 'Matchday control room · season 2026/27' : descriptor.eyebrow;
@@ -260,8 +236,6 @@ function syncShell(route) {
     progressLabel.textContent = core.getProgressionLabel();
     progressStat.textContent = `${core.getProgressionPercent()}% to next tier`;
     progressFill.style.width = `${core.getProgressionPercent()}%`;
-    syncWalletBalanceDisplay();
-
     const isGallery = route === 'fantasy';
     document.getElementById('firestormTopbar').hidden = false;
     document.querySelector('.route-hero').hidden = !isGallery;
@@ -318,12 +292,17 @@ function render() {
     } else if (route !== 'history') {
         historyRouteLoaded = false;
     }
+    if (route === 'profile' && !profileRouteLoaded) {
+        profileRouteLoaded = true;
+        if (authUser) void core.refreshWallet();
+    } else if (route !== 'profile') {
+        profileRouteLoaded = false;
+    }
     syncShell(route);
     if (typeof window.renderFantasyRoute !== 'function') {
         throw new Error('Fantasy route renderer has not been initialized.');
     }
     window.renderFantasyRoute(outlet, renderer(core), route);
-    syncWalletBalanceDisplay();
     document.title = `Goal Diggers Fantasy | ${core.getRouteDescriptor(route).title}`;
 }
 
@@ -352,9 +331,6 @@ async function dispatchActivityTelemetry(actionType) {
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || payload.success !== true) {
             throw new Error(payload.error || `activity_credit_${response.status}`);
-        }
-        if (payload.activity?.alreadyProcessed !== true) {
-            await core.refreshWallet();
         }
     } catch (error) {
         console.error('Activity coin credit failed:', error);
@@ -567,17 +543,6 @@ document.addEventListener('click', async (event) => {
         return;
     }
 
-    if (name === 'toggle-wallet-balance' || name === 'reveal-wallet-balance') {
-        walletBalanceVisible = !walletBalanceVisible;
-        syncWalletBalanceDisplay();
-        return;
-    }
-
-    if (name === 'convert-funded-coins') {
-        void core.convertFundedCoins();
-        return;
-    }
-
     if (name === 'set-formation') {
         core.setFormation(action.dataset.formation || '3-4-3');
         return;
@@ -769,6 +734,13 @@ document.addEventListener('submit', (event) => {
         return;
     }
 
+    if (form.matches('[data-action="coin-conversion"]')) {
+        event.preventDefault();
+        const coinsToConvert = Number(new FormData(form).get('coinsToConvert'));
+        void core.convertFundedCoins(coinsToConvert);
+        return;
+    }
+
     if (form.matches('[data-action="withdrawal-request"]')) {
         event.preventDefault();
         const amount = String(new FormData(form).get('amount') || '').trim();
@@ -816,7 +788,6 @@ void initializeFantasyAuth()
         subscribeFantasyAuthState((user) => {
             if ((authUser?.uid || null) === (user?.uid || null)) return;
             authUser = user;
-            walletBalanceVisible = false;
             authSessionError.textContent = '';
             authSessionError.hidden = true;
             renderAuthSession();

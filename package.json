@@ -11,10 +11,11 @@
     "test:withdrawal-integration": "npm run build && node --test tests/withdrawal-routes.integration.mjs",
     "db:migrate:fantasy": "node scripts/migrate-fantasy-db.mjs",
     "db:import:fpl-history": "npm run build && node scripts/import-fpl-history.mjs",
-    "lint": "eslint src/fantasy-rules.ts src/fantasy-sql.ts src/fantasy-scoring.ts src/fpl-sync.ts src/live-scores.ts src/financial-ledger.ts src/engagement-allocation.ts src/engagement-settlement-worker.ts src/fantasy-account-identity.ts src/conversion-policy.ts src/withdrawal-routes.ts src/sovereign-telemetry.ts src/server.ts",
+    "lint": "eslint src/fantasy-rules.ts src/fantasy-sql.ts src/fantasy-scoring.ts src/fpl-sync.ts src/live-scores.ts src/financial-ledger.ts src/engagement-allocation.ts src/engagement-settlement-worker.ts src/fantasy-account-identity.ts src/conversion-policy.ts src/coin-analytics.ts src/wallet-presentation.ts src/withdrawal-routes.ts src/sovereign-telemetry.ts src/server.ts",
     "start": "node scripts/start-server.mjs",
     "dev": "node --loader ts-node/esm src/server.ts",
     "dev:firestorm": "node scripts/start-firestorm-dev.mjs",
+    "dev:admin-approval-desk": "vite tools/admin-approval-desk --host 127.0.0.1 --port 4173 --strictPort",
     "browser:help": "node tools/browser_connector.mjs help",
     "browser:namecheap": "node tools/namecheap_dns.mjs"
   },

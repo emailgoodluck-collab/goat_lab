@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderProfileRoute } from "../public/firestorm/views/profile.js";
 
-test("shows a concise coin estimate and lets managers save payout details", () => {
+test("shows only a rounded weekly coin summary and keeps conversion available", () => {
   const html = renderProfileRoute({
     state: {
       wallet: {
@@ -12,12 +12,14 @@ test("shows a concise coin estimate and lets managers save payout details", () =
         escrowedWagersMinor: 125,
         withdrawalCapacityMinor: 1550,
         conversionPreview: {
-          available: true,
-          usdtAmount: "12.50",
+          eligibleForConversion: true,
           minimumWithdrawalCredits: 300,
-          minimumWithdrawalUsdt: "3.00",
-          eligibleForWithdrawal: true,
-          withdrawalsEnabled: false,
+        },
+        withdrawalEligible: true,
+        analyticsSummary: {
+          weeklyCoinTotal: 100,
+          weekStart: "2026-11-02T00:00:00.000Z",
+          weekEnd: "2026-11-09T00:00:00.000Z",
         },
       },
       walletLedgerEntries: [{
@@ -54,12 +56,13 @@ test("shows a concise coin estimate and lets managers save payout details", () =
     getProgressionPercent: () => 0,
   });
 
-  assert.match(html, /Conversion balance: 1,250 credits · 12\.50 USDT available for conversion/);
+  assert.match(html, /100\+ coins<\/strong> this UTC week/);
+  assert.match(html, /analytics are shown in 100-coin bands/i);
   assert.match(html, /Available earnings: \$3\.00 USD/);
   assert.match(html, /Reserved for wagers: \$1\.25 USD equivalent/);
-  assert.match(html, /max="15\.50"/);
-  assert.match(html, /then the coin balance at the current conversion rate/);
-  assert.match(html, /data-action="convert-funded-coins"/);
+  assert.doesNotMatch(html, /max="15\.50"/);
+  assert.match(html, /then reserve the remaining amount from coins/);
+  assert.match(html, /data-action="coin-conversion"/);
   assert.doesNotMatch(html, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(html, /data-action="profile-save"/);
   assert.match(html, /data-action="withdrawal-request"/);
@@ -67,10 +70,8 @@ test("shows a concise coin estimate and lets managers save payout details", () =
   assert.match(html, /name="displayName"/);
   assert.match(html, /name="payoutAddress"/);
   assert.match(html, /BNB Smart Chain · BEP-20 USDT/);
-  assert.match(html, /data-action="reveal-wallet-balance"/);
+  assert.doesNotMatch(html, /data-action="reveal-wallet-balance"|data-coin-balance|data-value="1,250"/);
   assert.doesNotMatch(html, /Requests cannot currently be submitted|estimate does not enable a payout/);
-  assert.match(html, /data-value="1,250"/);
-  assert.match(html, /\+1 coin from app activity/);
   assert.match(html, /Wager stake reserved · 50 coins \+ \$0\.50 earnings/);
   assert.match(html, /Squad, lineup, and transfer operations do not earn coins/);
 });
@@ -114,7 +115,7 @@ test("does not display default zeroes as a saved wallet when the UID has no wall
   assert.match(html, /Sign-in email · manager@example\.com · verified/);
   assert.match(html, /Firebase project · fantasy-edge-2hlqj/);
   assert.match(html, /No wallet record is linked to this Firebase sign-in/);
-  assert.match(html, /data-value="—"/);
+  assert.doesNotMatch(html, /data-value=|data-coin-balance|Coin balance/);
   assert.match(html, /Available earnings: — USD/);
   assert.doesNotMatch(html, /Available earnings: \$0\.00 USD/);
 });
