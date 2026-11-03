@@ -1,6 +1,5 @@
 import {
     AUTHORITATIVE_CONVERSION_POLICY,
-    convertGameCreditsToUsdMinor,
     previewGameCreditConversion,
 } from "./conversion-policy.js";
 import { roundCoinActivitySummary, type UtcWeek } from "./coin-analytics.js";
@@ -39,22 +38,11 @@ export function createWalletPresentation(
         && storedWallet.fundedCoins >= 0
         ? storedWallet.fundedCoins
         : 0;
-    const coins = typeof storedWallet.coins === "number"
-        && Number.isSafeInteger(storedWallet.coins)
-        && storedWallet.coins >= 0
-        ? storedWallet.coins
-        : 0;
     const availableEarningsMinor = typeof storedWallet.availableEarningsMinor === "number"
         && Number.isSafeInteger(storedWallet.availableEarningsMinor)
         && storedWallet.availableEarningsMinor >= 0
         ? storedWallet.availableEarningsMinor
         : 0;
-    const withdrawalCapacityMinor = availableEarningsMinor
-        + (coins > 0 ? convertGameCreditsToUsdMinor(coins) : 0);
-    if (!Number.isSafeInteger(withdrawalCapacityMinor)) {
-        throw new Error("withdrawal_capacity_overflow");
-    }
-
     const conversionPreview = previewGameCreditConversion(fundedCoins);
     return {
         wallet: {
@@ -64,7 +52,7 @@ export function createWalletPresentation(
                     && fundedCoins >= AUTHORITATIVE_CONVERSION_POLICY.minimumWithdrawalCredits,
                 minimumWithdrawalCredits: conversionPreview.minimumWithdrawalCredits,
             },
-            withdrawalEligible: withdrawalCapacityMinor >= 300,
+            withdrawalEligible: availableEarningsMinor >= 300,
         },
         analyticsSummary: {
             weeklyCoinTotal: roundCoinActivitySummary(weeklyActivityCount),

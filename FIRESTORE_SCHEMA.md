@@ -211,9 +211,8 @@ The wallet API presents a rounded weekly activity summary rather than exact coin
 balances or individual native-activity credits. This is a response/UI projection only:
 the authenticated Firestore credit transaction and its immutable ledger writes are
 unchanged. Conversion inputs are checked against the stored wallet balance by the
-server. Withdrawal requests may still reserve coins directly when available USD
-earnings do not cover the request; this existing financial behavior is separate from
-the presentation change.
+server. Withdrawals reserve available USD earnings only; conversion is the only path
+from coins to USD.
 
 Head-to-head wagers use saved confirmed-lineup snapshots and official FPL scores only
 after the event is both `finished` and `data_checked`; missing player scores defer

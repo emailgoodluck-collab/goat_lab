@@ -172,7 +172,7 @@ export function renderProfileRoute(core) {
                 </form>
                 <hr>
                 <h3>Request a withdrawal</h3>
-                <p class="panel-caption">BEP-20 USDT on BNB Smart Chain only. Minimum $3.00. Requests use available earnings first, then reserve the remaining amount from coins; authorized review is required.</p>
+                <p class="panel-caption">BEP-20 USDT on BNB Smart Chain only. Minimum $3.00. Withdrawals use available USD earnings only; convert coins first. Authorized review is required.</p>
                 ${!validPayoutAddress && core.state.authenticated
                     ? '<p class="panel-caption">Save a valid BNB Smart Chain payout address in your profile before requesting.</p>'
                     : ''}

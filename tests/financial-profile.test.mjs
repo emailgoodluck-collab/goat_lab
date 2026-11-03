@@ -61,7 +61,7 @@ test("shows only a rounded weekly coin summary and keeps conversion available", 
   assert.match(html, /Available earnings: \$3\.00 USD/);
   assert.match(html, /Reserved for wagers: \$1\.25 USD equivalent/);
   assert.doesNotMatch(html, /max="15\.50"/);
-  assert.match(html, /then reserve the remaining amount from coins/);
+  assert.match(html, /available USD earnings only; convert coins first/);
   assert.match(html, /data-action="coin-conversion"/);
   assert.doesNotMatch(html, /atomic reservation|authoritative ledger|withdrawals remain disabled|Claim earnings/);
   assert.match(html, /data-action="profile-save"/);

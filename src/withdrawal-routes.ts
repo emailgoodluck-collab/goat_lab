@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { Request, Response, Router } from "express";
 import type { DocumentData } from "firebase-admin/firestore";
 import { z } from "zod";
-import { AUTHORITATIVE_CONVERSION_POLICY, convertGameCreditsToUsdMinor } from "./conversion-policy.js";
 import { getFirebaseAdminAuth, getFirestoreDb } from "./firebase-admin.js";
 import { completeWithdrawal, parseEarningsLedger, releaseWithdrawal, reserveWithdrawal, MIN_WITHDRAWAL_MINOR_UNITS } from "./financial-ledger.js";
 import { getWithdrawalSqlPool } from "./fantasy-sql.js";
@@ -74,23 +73,6 @@ async function requireWithdrawalQueueDatabase(): Promise<void> {
 
 function requestDocumentId(uid: string, idempotencyKey: string): string {
     return `wd_${createHash("sha256").update(`${uid}:${idempotencyKey}`).digest("hex")}`;
-}
-
-export function coinsRequiredForUsdMinor(amountMinor: number): number {
-    if (!Number.isSafeInteger(amountMinor) || amountMinor < 0) {
-        throw new WithdrawalError(400, "invalid_withdrawal_amount");
-    }
-    const creditsPerUsd = BigInt(AUTHORITATIVE_CONVERSION_POLICY.creditsPerUsdt);
-    const minorUnitsPerUsd = 100n;
-    const requiredCredits = BigInt(amountMinor) * creditsPerUsd;
-    if (requiredCredits % minorUnitsPerUsd !== 0n) {
-        throw new WithdrawalError(400, "withdrawal_amount_not_representable");
-    }
-    const coins = Number(requiredCredits / minorUnitsPerUsd);
-    if (!Number.isSafeInteger(coins)) {
-        throw new WithdrawalError(400, "invalid_withdrawal_amount");
-    }
-    return coins;
 }
 
 export function adminRoleDocumentPath(uid: string): string {
@@ -375,38 +357,13 @@ export function createWithdrawalRoutes(): Router {
                     throw new WithdrawalError(409, "withdrawal_ledger_unavailable");
                 }
                 const existingLedger = parseEarningsLedger(wallet);
-                const coinShortfallMinor = Math.max(
-                    0,
-                    parsed.data.amountMinor - existingLedger.availableEarningsMinor,
-                );
-                const coinsReserved = coinsRequiredForUsdMinor(coinShortfallMinor);
-                const coins = Number(wallet.coins ?? 0);
-                if (!Number.isSafeInteger(coins) || coins < 0) {
-                    throw new WithdrawalError(409, "withdrawal_ledger_unavailable");
-                }
-                if (coins < coinsReserved) {
-                    throw new WithdrawalError(409, "insufficient_available_earnings");
-                }
-                const coinValueMinor = coinsReserved > 0
-                    ? convertGameCreditsToUsdMinor(coinsReserved)
-                    : 0;
-                if (coinValueMinor !== coinShortfallMinor) {
-                    throw new WithdrawalError(400, "withdrawal_amount_not_representable");
-                }
-                const ledgerWithCoinValue = {
-                    ...existingLedger,
-                    availableEarningsMinor: existingLedger.availableEarningsMinor + coinValueMinor,
-                };
-                if (!Number.isSafeInteger(ledgerWithCoinValue.availableEarningsMinor)) {
-                    throw new WithdrawalError(409, "withdrawal_ledger_unavailable");
-                }
-                const ledger = reserveWithdrawal(ledgerWithCoinValue, parsed.data.amountMinor);
+                const ledger = reserveWithdrawal(existingLedger, parsed.data.amountMinor);
                 request = {
                     requestId,
                     uid,
                     idempotencyKey: parsed.data.idempotencyKey,
                     amountMinor: parsed.data.amountMinor,
-                    coinsReserved,
+                    coinsReserved: 0,
                     asset: "USDT",
                     network: BSC_USDT_NETWORK,
                     walletAddress,
@@ -421,25 +378,9 @@ export function createWithdrawalRoutes(): Router {
                 };
                 const walletUpdate: Record<string, unknown> = {
                     ...ledger,
-                    coins: coins - coinsReserved,
                     updatedAt: now,
                 };
-                if (Number.isSafeInteger(wallet.fundedCoins) && Number(wallet.fundedCoins) >= 0) {
-                    walletUpdate.fundedCoins = Math.max(0, Number(wallet.fundedCoins) - coinsReserved);
-                }
                 transaction.set(walletRef, walletUpdate, { merge: true });
-                if (coinsReserved > 0) {
-                    const coinEntryRef = profileRef.collection("ledger_entries").doc(`withdrawal_coins_${requestId}`);
-                    transaction.create(coinEntryRef, {
-                        type: "COIN_WITHDRAWAL_RESERVATION",
-                        referenceId: requestId,
-                        coinsReserved,
-                        amountMinor: coinValueMinor,
-                        currency: "USD",
-                        currencyExponent: 2,
-                        createdAt: now,
-                    });
-                }
                 transaction.create(requestRef, request);
             });
 

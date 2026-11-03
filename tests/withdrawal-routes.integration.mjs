@@ -129,7 +129,7 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
                 payoutAddress,
             }),
             db.collection("users").doc(user.uid).collection("wallets").doc("primary").set({
-                ...ledger(100),
+                ...ledger(1000),
                 coins: 500,
                 fundedCoins: 500,
             }),
@@ -194,15 +194,13 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
 
         const walletRef = db.collection("users").doc(user.uid).collection("wallets").doc("primary");
         let walletSnapshot = await walletRef.get();
-        assert.equal(walletSnapshot.data().availableEarningsMinor, 0);
+        assert.equal(walletSnapshot.data().availableEarningsMinor, 700);
         assert.equal(walletSnapshot.data().pendingWithdrawalMinor, 300);
-        assert.equal(walletSnapshot.data().coins, 300);
-        assert.equal(walletSnapshot.data().fundedCoins, 300);
+        assert.equal(walletSnapshot.data().coins, 500);
+        assert.equal(walletSnapshot.data().fundedCoins, 500);
         const coinReservation = await db.collection("users").doc(user.uid)
             .collection("ledger_entries").doc(`withdrawal_coins_${requestId}`).get();
-        assert.equal(coinReservation.data().type, "COIN_WITHDRAWAL_RESERVATION");
-        assert.equal(coinReservation.data().coinsReserved, 200);
-        assert.equal(coinReservation.data().amountMinor, 200);
+        assert.equal(coinReservation.exists, false);
 
         let queueResult = await adminPool.query(
             `SELECT user_id, destination_address, usdt_amount_units::text, status,
@@ -226,9 +224,9 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
         assert.equal(duplicateRequest.response.status, 201);
         assert.equal(duplicateRequest.body.request.requestId, requestId);
         walletSnapshot = await walletRef.get();
-        assert.equal(walletSnapshot.data().availableEarningsMinor, 0);
+        assert.equal(walletSnapshot.data().availableEarningsMinor, 700);
         assert.equal(walletSnapshot.data().pendingWithdrawalMinor, 300);
-        assert.equal(walletSnapshot.data().coins, 300);
+        assert.equal(walletSnapshot.data().coins, 500);
 
         const idempotencyConflict = await requestJson(baseUrl, "/request", {
             token: user.token,
@@ -243,6 +241,7 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
             body: { amountMinor: 800, idempotencyKey: "test-withdrawal-key-003" },
         });
         assert.equal(insufficient.response.status, 409);
+        assert.equal(insufficient.body.error, "insufficient_available_earnings");
 
         const nonAdminReview = await requestJson(baseUrl, "/review", {
             token: regularReviewer.token,
@@ -289,9 +288,9 @@ test("authenticated withdrawal, review, queue projection, and settlement use onl
         assert.equal(queueResult.rows[0].status, "rejected");
         assert.equal(queueResult.rows[0].last_error_code, "operator_rejected");
         walletSnapshot = await walletRef.get();
-        assert.equal(walletSnapshot.data().availableEarningsMinor, 300);
+        assert.equal(walletSnapshot.data().availableEarningsMinor, 700);
         assert.equal(walletSnapshot.data().pendingWithdrawalMinor, 300);
-        assert.equal(walletSnapshot.data().coins, 0);
+        assert.equal(walletSnapshot.data().coins, 500);
 
         await adminPool.query(
             `UPDATE withdrawal_requests

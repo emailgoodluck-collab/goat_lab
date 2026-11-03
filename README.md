@@ -35,6 +35,32 @@ npm test
 
 `npm start` runs the fantasy database migration before starting the API. Configure the required service environment variables using the deployment platform's secret manager; do not put credentials in this repository.
 
+### Local withdrawal approval desk
+
+The standalone desk in `tools/admin-approval-desk` is not part of Firebase Hosting. It is emulator-only: it creates a disposable admin identity in the Firebase Auth/Firestore emulators and calls a loopback API. Never configure it with production endpoints. Its approve/reject buttons change only emulator records; approval does not send a transfer.
+
+Start the Auth and Firestore emulators and disposable PostgreSQL database using [the local validation setup](./FANTASY_PRODUCTION_BRIDGE.md#local-validation). Run the withdrawal integration test once to create the local queue schema and restricted role, then create its local login:
+
+```powershell
+docker exec goat-lab-withdrawal-test-db psql -U postgres -d goat_lab_withdrawal_test -c "CREATE ROLE gdf_withdrawal_test LOGIN"
+docker exec goat-lab-withdrawal-test-db psql -U postgres -d goat_lab_withdrawal_test -c "GRANT gdf_withdrawal_api TO gdf_withdrawal_test"
+```
+
+Start the API in one PowerShell terminal:
+
+```powershell
+$env:GCLOUD_PROJECT = "demo-goat-lab-withdrawal"
+$env:FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:9099"
+$env:FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080"
+$env:WITHDRAWAL_DATABASE_URL = "postgres://gdf_withdrawal_test@127.0.0.1:55432/goat_lab_withdrawal_test"
+$env:ALLOWED_ORIGINS = "http://127.0.0.1:4173"
+$env:PORT = "8081"
+$env:HOST = "127.0.0.1"
+npm run dev
+```
+
+In another terminal, run `npm run dev:admin-approval-desk` and open `http://127.0.0.1:4173/`. The authenticated `GET /api/withdrawals/admin/queue` endpoint returns up to 50 pending requests and requires an `admin` role. The Firebase emulators, API, desk, and database must all remain on loopback.
+
 ## Deployment notes
 
 - Render auto-deploy is configured for `main`; validate the exact commit and service health before treating a change as live.
@@ -44,12 +70,12 @@ npm test
 
 The intended model is that Goal Diggers' own substrate measures monetizable engagement across the app and grows the user's coin earnings. Those coins are the user's earnings: they may convert/withdraw them or leave them in the app. The revenue engine is separate from the Corps Cash Engine, which is a payout rail, not the source of earnings. Official player-data transfers, player drafts, and roster management are not the revenue engine.
 
-Authenticated app navigation, general interface actions, committed form changes, and submissions credit one coin per accepted event through `POST /api/fantasy/me/activity`. The API derives identity from Firebase authentication and atomically updates the existing Firestore wallet and immutable ledger; event UUIDs make retries idempotent. Squad, lineup, and roster operations are excluded. The profile wallet refreshes after each accepted credit.
+Authenticated client-side navigation, interface clicks, committed form-control changes, and submissions post to `POST /api/fantasy/me/activity`. Each accepted event credits one coin and one funded coin to the verified Firebase account in the same Firestore transaction as its immutable ledger entry. Event UUIDs make retries idempotent. Fantasy roster operations do not earn these credits.
 
-The API records authenticated forum posts, replies, challenge creation, and challenge responses against the verified Firebase UID. For the initial formula, one qualifying unit is one unique, successfully saved forum post or reply; challenge actions and all player/squad/roster operations are excluded. For a closed UTC month, each user receives `funded pool cents × their qualifying engagement units ÷ all qualifying units`; largest-remainder rounding assigns leftover cents deterministically. Each funded cent becomes one coin, matching the existing 100-coins-per-dollar conversion. The calculation does not award a fixed number of coins per action and does not impose a daily cap.
+The separate community measurement still records successful forum posts, replies, challenge creation, and challenge responses against the verified Firebase UID. The closed-period allocator remains available for a reconciled revenue pool; it is not required for native navigation or interface-action credits.
 
-The separate batch settlement route, `POST /api/rewards/allocate-engagement-period`, allocates a reconciled cleared-net-revenue pool for a closed UTC engagement period; treasury-reserve funds are excluded. Its current qualifying feed remains limited to server-recorded community posts and replies. Batch pool allocations require that period's cleared-net-revenue funds; this does not gate native app-activity credits. Draft/release and squad-clear operations do not earn coins. A withdrawal uses existing available earnings first, then reserves the shortfall from the user's visible coin balance at the existing conversion rate.
+The batch settlement route remains `POST /api/rewards/allocate-engagement-period`. Cleared-net-revenue receipts are assigned to a closed UTC engagement period when reconciled; treasury-reserve funds are excluded. After period reconciliation, the route reserves that month's pool and atomically credits coins and ledger entries per user. If interrupted, the same request can be retried without duplicate credits. This batch path is separate from native activity credits. The incorrect fixed rewards for player draft/release and squad-clear operations remain removed. Coin conversion is the only path from coins to USD; withdrawals use available USD earnings only.
 
-A withdrawal request is rejected as `insufficient_available_earnings` when the user's available account earnings are less than the requested amount (including when the available amount is zero). The minimum is $3.00. Requests also require a saved BNB Smart Chain BEP-20 payout address, a USD earnings ledger, and a working withdrawal queue database. If accepted, the request still needs admin review. This repository's `render.yaml` deploys the fantasy API but does not define a CashCore payout worker; unless a separate worker is deployed and configured, an approved request can remain queued rather than reach the user's wallet.
+A withdrawal request is rejected as `insufficient_available_earnings` when the user's available USD earnings are less than the requested amount, even when the user has coins; convert coins first. The minimum is $3.00. Requests also require a saved BNB Smart Chain BEP-20 payout address, a USD earnings ledger, and a working withdrawal queue database. If accepted, the request still needs admin review. This repository's `render.yaml` deploys the fantasy API but does not define a CashCore payout worker; unless a separate worker is deployed and configured, an approved request can remain queued rather than reach the user's wallet.
 
 The intended path is app engagement/progression → internal revenue/coin calculation → the user's coin earnings → optional direct withdrawal or conversion → review and payout. Do not replace engagement attribution with player-draft rewards or claim an individual account has no earnings without checking that account through an authorized path. See [FANTASY_PRODUCTION_BRIDGE.md](./FANTASY_PRODUCTION_BRIDGE.md) for the source-level mismatch.

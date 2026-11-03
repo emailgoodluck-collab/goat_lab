@@ -5,7 +5,11 @@ import path from "node:path";
 import express from "express";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { adminRoleDocumentPath, createWithdrawalRoutes, toUsdtBaseUnits } from "../dist/withdrawal-routes.js";
+import {
+  adminRoleDocumentPath,
+  createWithdrawalRoutes,
+  toUsdtBaseUnits,
+} from "../dist/withdrawal-routes.js";
 import { getWithdrawalSqlPool } from "../dist/fantasy-sql.js";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,6 +54,7 @@ test("withdrawal and review routes require Firebase authentication", async () =>
     });
     assert.equal(reviewResponse.status, 401);
     assert.deepEqual(await reviewResponse.json(), { success: false, error: "auth_required" });
+
     const queueResponse = await fetch(`${baseUrl}/admin/queue`);
     assert.equal(queueResponse.status, 401);
     assert.deepEqual(await queueResponse.json(), { success: false, error: "auth_required" });

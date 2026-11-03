@@ -59,6 +59,20 @@ test("projects exact wallet balances into a sanitized client summary", () => {
   });
 });
 
+test("coin holdings alone do not enable a USD withdrawal", () => {
+  const result = createWalletPresentation({
+    coins: 500,
+    fundedCoins: 500,
+    availableEarningsMinor: 0,
+  }, 100, {
+    start: "2026-11-02T00:00:00.000Z",
+    end: "2026-11-09T00:00:00.000Z",
+  });
+
+  assert.equal(result.wallet.withdrawalEligible, false);
+  assert.equal(result.wallet.conversionPreview.eligibleForConversion, true);
+});
+
 test("hides per-activity coin ledger entries and coin amounts from conversion history", () => {
   assert.equal(projectWalletLedgerEntry("activity-1", {
     type: "NATIVE_ACTIVITY_CREDIT",
