@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stripe Bill & Dual-Card Wallet | Goal Diggers</title>
+    <meta name="description" content="Dual virtual card provisioning (Visa & MasterCard) and US/International merchant and bill settlement with 3D Secure and biometrics.">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/floodlights-portal.css?v=20261014-floodlights-1">
+    <style>
+        .wallet-portal-wrap {
+            width: min(1200px, calc(100% - 32px));
+            margin: 0 auto;
+            padding: 32px 0 64px;
+        }
+        .wallet-nav-item.active {
+            color: var(--forest, #b8f34a);
+            font-weight: 700;
+        }
+    </style>
+</head>
+<body>
+    <div class="portal">
+        <header class="site-header">
+            <a class="brand" href="/" aria-label="Goal Diggers home"><span class="brand-mark">G</span> Goal Diggers</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="/">Home</a>
+                <a href="/fantasy">Fantasy</a>
+                <a href="/predictions.html">Arena Prime</a>
+                <a href="/stripe-wallet" class="wallet-nav-item active">Stripe Wallet</a>
+            </nav>
+            <a class="header-cta" href="/fantasy">Open Fantasy</a>
+        </header>
+
+        <main class="wallet-portal-wrap">
+            <div id="stripe-wallet-root"></div>
+        </main>
+    </div>
+
+    <script type="module" src="/assets/stripe-wallet.js"></script>
+</body>
+</html>

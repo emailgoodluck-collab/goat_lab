@@ -2,13 +2,19 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   publicDir: false,
+  esbuild: {
+    jsx: "automatic",
+  },
   build: {
     outDir: "public/assets",
-    emptyOutDir: true,
+    emptyOutDir: false,
     rollupOptions: {
-      input: "src/firestorm/main.jsx",
+      input: {
+        "firestorm-motion": "src/firestorm/main.jsx",
+        "stripe-wallet": "src/stripe-wallet-entry.jsx",
+      },
       output: {
-        entryFileNames: "firestorm-motion.js",
+        entryFileNames: "[name].js",
         chunkFileNames: "motion-[name]-[hash].js",
         assetFileNames: "motion-[name]-[hash][extname]",
       },

@@ -1,0 +1,38 @@
+[build]
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/stripe-wallet"
+  to = "/stripe-wallet.html"
+  status = 200
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/fantasy"
+  to = "/firestorm-odp.html#fantasy"
+  status = 302
+
+[[redirects]]
+  from = "/draft"
+  to = "/firestorm-odp.html#draft"
+  status = 302
+
+[[redirects]]
+  from = "/community"
+  to = "/firestorm-odp.html#community"
+  status = 302
+
+[[redirects]]
+  from = "/terms"
+  to = "/terms.html"
+  status = 301
+
+[[redirects]]
+  from = "/privacy"
+  to = "/privacy.html"
+  status = 301
